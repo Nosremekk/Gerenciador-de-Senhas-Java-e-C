@@ -9,14 +9,14 @@ TARGET = gerenciador_senhas
 
 all: $(TARGET)
 
-$(TARGET): main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o
-	$(CC) $(CFLAGS) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o -o $(TARGET) $(LDFLAGS) $(LIBS)
+$(TARGET): main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o transacao.o
+	$(CC) $(CFLAGS) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o transacao.o -o $(TARGET) $(LDFLAGS) $(LIBS)
 
 sanitize: CFLAGS += -fsanitize=address,undefined -g
 sanitize: LDFLAGS += -fsanitize=address,undefined
 sanitize: clean all
 
-main.o: main.c registro.h arquivo.h autenticacao.h operacoes.h auditoria.h
+main.o: main.c registro.h arquivo.h autenticacao.h operacoes.h auditoria.h transacao.h
 	$(CC) $(CFLAGS) -c main.c
 
 registro.o: registro.c registro.h
@@ -25,11 +25,14 @@ registro.o: registro.c registro.h
 arquivo.o: arquivo.c arquivo.h registro.h autenticacao.h
 	$(CC) $(CFLAGS) -c arquivo.c
 
-autenticacao.o: autenticacao.c autenticacao.h util.h arquivo.h hardware.h
+autenticacao.o: autenticacao.c autenticacao.h util.h arquivo.h hardware.h transacao.h
 	$(CC) $(CFLAGS) -c autenticacao.c
 
 hardware.o: hardware.c hardware.h
 	$(CC) $(CFLAGS) -c hardware.c
+
+transacao.o: transacao.c transacao.h arquivo.h autenticacao.h registro.h
+	$(CC) $(CFLAGS) -c transacao.c
 
 operacoes.o: operacoes.c operacoes.h registro.h arquivo.h util.h auditoria.h
 	$(CC) $(CFLAGS) -c operacoes.c

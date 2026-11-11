@@ -74,7 +74,7 @@ Todas as vulnerabilidades foram categorizadas com evidências técnicas, cenári
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **VULN-01** | Confirmada | **Alta** | IPC / Exposição de Processo | **Corrigida (FASE 3.3)** | `desktop/BackendService.java`, `core/main.c` |
 | **VULN-02** | Confirmada | **Alta** | IPC / Parsing e Injeção | **Corrigida (FASE 3.3)** | `core/main.c`, `desktop/BackendService.java` |
-| **VULN-03** | Confirmada | **Alta** | Cripto / Rotação de Senha | *Aguardando Aprovação (Item 5)* | `core/autenticacao.c` |
+| **VULN-03** | Confirmada | **Alta** | Cripto / Rotação de Senha | **Corrigida (FASE 3.3)** | `core/transacao.c`, `core/autenticacao.c`, `core/main.c` |
 | **VULN-04** | Confirmada | **Alta** | Hardware / Replay de Desafio | *Aguardando Aprovação (Item 6)* | `core/autenticacao.c`, `core/hardware.c` |
 | **VULN-05** | Confirmada | **Média** | Memória / Desserialização | **Corrigida (FASE 3.3)** | `core/arquivo.c`, `core/registro.h`, `core/registro.c` |
 | **VULN-06** | Confirmada | **Média** | IPC / Deadlock por Timeout | **Corrigida (FASE 3.3)** | `desktop/BackendService.java` |
@@ -138,10 +138,12 @@ Todas as vulnerabilidades foram categorizadas com evidências técnicas, cenári
   salvar_arquivo_atomico("senha_mestra.txt", nova_hash_linha, strlen(nova_hash_linha), 0);
   ```
 - **Cenário de Exploração:** A função grava o arquivo `senhas.dat` com a nova chave gerada a partir do `novo_salt`. Se ocorrer uma falha de sistema, término do processo (`kill`), perda de energia ou erro de escrita em `salvar_arquivo_atomico` logo após `salvar_banco`, o cofre em disco estará cifrado com a nova chave, mas o disco manterá o `salt.bin` e `senha_mestra.txt` antigos. Como o `novo_salt` é destruído da memória RAM ao término da função e seu retorno nunca é verificado, **todas as senhas do cofre serão permanentemente perdidas**.
-- **Correção Recomendada:** Implementar rotação transacional com preparação e confirmação em duas fases (Two-Phase Commit no sistema de arquivos):
-  1. Escrever o novo cofre, o novo salt e o novo hash em arquivos de transação (`.new`).
-  2. Executar `fsync` em todos os componentes.
-  3. Substituir atomicamente os três arquivos de forma ordenada, com rollback automático caso qualquer etapa falhe.
+- **Correção Implementada (FASE 3.3):** Implementada rotação transacional com Write-Ahead Journaling (WAL V2) e recuperação determinística idempotente (`core/transacao.c`, `core/transacao.h`):
+  1. Manifesto de integridade SHA-256 de ambas as gerações ($Gen_A$ e $Gen_B$) gravado no journal.
+  2. Validação criptográfica completa pré-commit no disco: `senhas.dat.new` é aberto e decifrado com `crypto_secretbox_open_easy` antes do commit.
+  3. Barreira de sincronização `fsync()` no journal e no diretório pai (`O_DIRECTORY`) marcando o ponto de não-retorno (`COMMITTED`).
+  4. Algoritmo de recuperação idempotente que executa Rollback (se pré-commit) ou Roll-Forward (se pós-commit) sem adivinhar e sem apagar dados em caso de ambiguidade.
+  5. Validada com 13 testes automatizados com injeção de falhas forçadas e AddressSanitizer (`tests/test_transactional_rotation.py`).
 
 ---
 

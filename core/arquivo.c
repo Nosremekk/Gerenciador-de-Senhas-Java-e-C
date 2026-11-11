@@ -175,10 +175,10 @@ static int deserializar_banco(BancoDeDados *banco, const unsigned char *buffer, 
     return carregados;
 }
 
-int carregar_banco(BancoDeDados *banco)
+int carregar_banco_com_chave(BancoDeDados *banco, const char *nome_arquivo, const unsigned char chave[crypto_secretbox_KEYBYTES])
 {
     char caminho_banco[1024];
-    if (!obter_caminho_dados(caminho_banco, sizeof(caminho_banco), NOME_BANCO))
+    if (!obter_caminho_dados(caminho_banco, sizeof(caminho_banco), nome_arquivo))
     {
         return 0;
     }
@@ -233,7 +233,7 @@ int carregar_banco(BancoDeDados *banco)
         return 0;
     }
 
-    if (crypto_secretbox_open_easy(plano, cifrado, tamanho_cifrado, nonce, chave_mestra) != 0)
+    if (crypto_secretbox_open_easy(plano, cifrado, tamanho_cifrado, nonce, chave) != 0)
     {
         free(pacote);
         free(plano);
@@ -249,13 +249,21 @@ int carregar_banco(BancoDeDados *banco)
     return resultado;
 }
 
-int salvar_banco(const BancoDeDados *banco)
+int carregar_banco(BancoDeDados *banco)
+{
+    return carregar_banco_com_chave(banco, NOME_BANCO, chave_mestra);
+}
+
+int salvar_banco_com_chave(const BancoDeDados *banco, const char *nome_arquivo, const unsigned char chave[crypto_secretbox_KEYBYTES])
 {
     char caminho_tmp[1024];
     char caminho_final[1024];
 
-    if (!obter_caminho_dados(caminho_tmp, sizeof(caminho_tmp), NOME_BANCO_TMP) ||
-        !obter_caminho_dados(caminho_final, sizeof(caminho_final), NOME_BANCO))
+    char nome_tmp[128];
+    snprintf(nome_tmp, sizeof(nome_tmp), "%s.tmp", nome_arquivo);
+
+    if (!obter_caminho_dados(caminho_tmp, sizeof(caminho_tmp), nome_tmp) ||
+        !obter_caminho_dados(caminho_final, sizeof(caminho_final), nome_arquivo))
     {
         return 0;
     }
@@ -280,7 +288,7 @@ int salvar_banco(const BancoDeDados *banco)
         return 0;
     }
 
-    if (crypto_secretbox_easy(cifrado, plano, tamanho_plano, nonce, chave_mestra) != 0)
+    if (crypto_secretbox_easy(cifrado, plano, tamanho_plano, nonce, chave) != 0)
     {
         sodium_memzero(plano, tamanho_plano);
         free(plano);
@@ -352,6 +360,11 @@ int salvar_banco(const BancoDeDados *banco)
     }
 
     return 1;
+}
+
+int salvar_banco(const BancoDeDados *banco)
+{
+    return salvar_banco_com_chave(banco, NOME_BANCO, chave_mestra);
 }
 
 static void escrever_campo_csv(FILE *f, const char *campo)

@@ -8,6 +8,7 @@
 #include "autenticacao.h"
 #include "operacoes.h"
 #include "auditoria.h"
+#include "transacao.h"
 
 static void bloquear_sessao(BancoDeDados *banco)
 {
@@ -520,25 +521,14 @@ static int executar_ipc_v2(void)
             return 1;
         }
 
-        int lock_fd = cofre_adquirir_lock();
-        if (lock_fd == -1)
-        {
-            sodium_memzero(senha_antiga, sizeof(senha_antiga));
-            sodium_memzero(nova_senha, sizeof(nova_senha));
-            printf("ERR|VAULT_LOCKED|Cofre em uso por outro processo\n");
-            return 1;
-        }
-
         BancoDeDados banco;
         banco_inicializar(&banco);
-        carregar_banco(&banco);
 
         int ok = alterar_senha_mestra_direto(&banco, senha_antiga, nova_senha);
 
         sodium_memzero(senha_antiga, sizeof(senha_antiga));
         sodium_memzero(nova_senha, sizeof(nova_senha));
         banco_liberar(&banco);
-        cofre_liberar_lock(lock_fd);
         sodium_memzero(chave_mestra, sizeof(chave_mestra));
 
         if (!ok)
@@ -562,6 +552,13 @@ int main(int argc, char *argv[])
     if (sodium_init() < 0)
     {
         fprintf(stderr, "Erro ao iniciar a biblioteca de seguranca.\n");
+        return 1;
+    }
+
+    /* Recupera transações de rotação anteriores se houver journal pendente */
+    if (!transacao_recuperar_se_necessario())
+    {
+        fprintf(stderr, "ERRO CRITICO (VULN-03): Nao foi possivel restaurar a consistencia do cofre de forma segura. Operacao abortada.\n");
         return 1;
     }
 
