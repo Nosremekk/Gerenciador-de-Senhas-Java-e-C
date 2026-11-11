@@ -70,7 +70,13 @@ static int hex_para_bytes(const char *hex, unsigned char *saida, size_t tamanho_
 
 int hardware_obter_chave(const unsigned char *desafio, size_t tamanho_desafio, unsigned char *saida_chave)
 {
-    int fd = open(DISPOSITIVO_SERIAL, O_RDWR | O_NOCTTY | O_SYNC);
+    const char *porta = getenv("PICO_SERIAL_PORT");
+    if (porta == NULL || porta[0] == '\0')
+    {
+        porta = DISPOSITIVO_SERIAL;
+    }
+
+    int fd = open(porta, O_RDWR | O_NOCTTY | O_SYNC);
     if (fd < 0)
     {
         return 0;

@@ -278,6 +278,24 @@ int salvar_banco(const BancoDeDados *banco)
     return 1;
 }
 
+static void escrever_campo_csv(FILE *f, const char *campo)
+{
+    fputc('"', f);
+    for (size_t i = 0; campo[i] != '\0'; i++)
+    {
+        if (campo[i] == '"')
+        {
+            fputc('"', f);
+            fputc('"', f);
+        }
+        else
+        {
+            fputc(campo[i], f);
+        }
+    }
+    fputc('"', f);
+}
+
 int exportar_banco_csv(const BancoDeDados *banco, const char *caminho_saida)
 {
     int fd = open(caminho_saida, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
@@ -293,18 +311,20 @@ int exportar_banco_csv(const BancoDeDados *banco, const char *caminho_saida)
         return 0;
     }
 
-    //Exportar em csv para ser compativel
+    // Exportar em csv compativel com RFC 4180
     fprintf(f, "id,servico,usuario,senha\n");
 
     for (size_t i = 0; i < banco->tamanho; i++)
     {
         if (banco->itens[i].ativo == 1)
         {
-            fprintf(f, "%d,\"%s\",\"%s\",\"%s\"\n",
-                    banco->itens[i].id,
-                    banco->itens[i].servico,
-                    banco->itens[i].user,
-                    banco->itens[i].senha);
+            fprintf(f, "%d,", banco->itens[i].id);
+            escrever_campo_csv(f, banco->itens[i].servico);
+            fputc(',', f);
+            escrever_campo_csv(f, banco->itens[i].user);
+            fputc(',', f);
+            escrever_campo_csv(f, banco->itens[i].senha);
+            fputc('\n', f);
         }
     }
 
@@ -355,6 +375,11 @@ int exportar_backup_criptografado(const char *pasta_destino)
         if (!obter_caminho_dados(origem, sizeof(origem), arquivos[i]))
         {
             return 0;
+        }
+
+        if (access(origem, F_OK) != 0 && strcmp(arquivos[i], "senhas.dat") == 0)
+        {
+            continue;
         }
 
         snprintf(destino, sizeof(destino), "%s/%s.backup", pasta_destino, arquivos[i]);

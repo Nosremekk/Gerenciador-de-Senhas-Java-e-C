@@ -1,13 +1,15 @@
 CC = gcc
-CFLAGS = -Wall -Wextra $(shell pkg-config --cflags libsodium)
+CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security $(shell pkg-config --cflags libsodium)
 LIBS = $(shell pkg-config --libs libsodium)
 PREFIX = $(HOME)/.local/bin
 TARGET = gerenciador_senhas
 
+.PHONY: all install uninstall clean
+
 all: $(TARGET)
 
 $(TARGET): main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o
-	$(CC) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o -o $(TARGET) $(LIBS)
+	$(CC) $(CFLAGS) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o -o $(TARGET) $(LIBS)
 
 main.o: main.c registro.h arquivo.h autenticacao.h operacoes.h auditoria.h
 	$(CC) $(CFLAGS) -c main.c

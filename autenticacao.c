@@ -33,33 +33,54 @@ static int carregar_salt(unsigned char salt[crypto_pwhash_SALTBYTES])
     return (lidos == crypto_pwhash_SALTBYTES);
 }
 
-static int criar_e_salvar_salt(unsigned char salt[crypto_pwhash_SALTBYTES])
+static int salvar_arquivo_atomico(const char *nome_final, const void *dados, size_t tamanho, int binario)
 {
-    char caminho[1024];
-    if (!obter_caminho_dados(caminho, sizeof(caminho), "salt.bin"))
+    char caminho_final[1024];
+    char caminho_tmp[1024];
+    char nome_tmp[256];
+
+    snprintf(nome_tmp, sizeof(nome_tmp), "%s.tmp", nome_final);
+
+    if (!obter_caminho_dados(caminho_final, sizeof(caminho_final), nome_final) ||
+        !obter_caminho_dados(caminho_tmp, sizeof(caminho_tmp), nome_tmp))
     {
         return 0;
     }
 
-    randombytes_buf(salt, crypto_pwhash_SALTBYTES);
-
-    int fd = open(caminho, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    int fd = open(caminho_tmp, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
     if (fd == -1)
     {
         return 0;
     }
 
-    FILE *f = fdopen(fd, "wb");
+    FILE *f = fdopen(fd, binario ? "wb" : "w");
     if (f == NULL)
     {
         close(fd);
+        unlink(caminho_tmp);
         return 0;
     }
 
-    size_t escritos = fwrite(salt, 1, crypto_pwhash_SALTBYTES, f);
-    fclose(f);
+    size_t escritos = fwrite(dados, 1, tamanho, f);
+    if (fflush(f) != 0 || fclose(f) != 0 || escritos != tamanho)
+    {
+        unlink(caminho_tmp);
+        return 0;
+    }
 
-    return (escritos == crypto_pwhash_SALTBYTES);
+    if (rename(caminho_tmp, caminho_final) != 0)
+    {
+        unlink(caminho_tmp);
+        return 0;
+    }
+
+    return 1;
+}
+
+static int criar_e_salvar_salt(unsigned char salt[crypto_pwhash_SALTBYTES])
+{
+    randombytes_buf(salt, crypto_pwhash_SALTBYTES);
+    return salvar_arquivo_atomico("salt.bin", salt, crypto_pwhash_SALTBYTES, 1);
 }
 
 static int derivar_chave(const char *senha, const unsigned char salt[crypto_pwhash_SALTBYTES], unsigned char out_chave[crypto_secretbox_KEYBYTES])
@@ -79,11 +100,12 @@ static int derivar_chave(const char *senha, const unsigned char salt[crypto_pwha
         return 0;
     }
 
-    printf("A comunicar com a chave de hardware (Raspberry Pi Pico W)...\n");
+    fprintf(stderr, "A comunicar com a chave de hardware (Raspberry Pi Pico W)...\n");
     if (!hardware_obter_chave(salt, crypto_pwhash_SALTBYTES, resposta_hardware))
     {
         sodium_memzero(chave_software, sizeof(chave_software));
-        printf("Falha na comunicacao com a chave fisica em /dev/ttyACM0.\n");
+        const char *porta = getenv("PICO_SERIAL_PORT");
+        fprintf(stderr, "Falha na comunicacao com a chave fisica em %s.\n", porta ? porta : "/dev/ttyACM0");
         return 0;
     }
 
@@ -94,6 +116,53 @@ static int derivar_chave(const char *senha, const unsigned char salt[crypto_pwha
 
     sodium_memzero(chave_software, sizeof(chave_software));
     sodium_memzero(resposta_hardware, sizeof(resposta_hardware));
+
+    return 1;
+}
+
+int autenticar_com_senha(const char *senha_digitada)
+{
+    if (senha_digitada == NULL || strlen(senha_digitada) == 0)
+    {
+        return 0;
+    }
+
+    char caminho_senha[1024];
+    if (!obter_caminho_dados(caminho_senha, sizeof(caminho_senha), "senha_mestra.txt"))
+    {
+        return 0;
+    }
+
+    FILE *arquivo = fopen(caminho_senha, "r");
+    if (arquivo == NULL)
+    {
+        return 0;
+    }
+
+    char hash_armazenada[crypto_pwhash_STRBYTES];
+    if (fgets(hash_armazenada, sizeof(hash_armazenada), arquivo) == NULL)
+    {
+        fclose(arquivo);
+        return 0;
+    }
+    hash_armazenada[strcspn(hash_armazenada, "\r\n")] = '\0';
+    fclose(arquivo);
+
+    unsigned char salt[crypto_pwhash_SALTBYTES];
+    if (!carregar_salt(salt))
+    {
+        return 0;
+    }
+
+    if (crypto_pwhash_str_verify(hash_armazenada, senha_digitada, strlen(senha_digitada)) != 0)
+    {
+        return 0;
+    }
+
+    if (!derivar_chave(senha_digitada, salt, chave_mestra))
+    {
+        return 0;
+    }
 
     return 1;
 }
@@ -196,23 +265,14 @@ int autenticar(void)
 
     sodium_memzero(temp_senha, sizeof(temp_senha));
 
-    int fd = open(caminho_senha, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd == -1)
+    char hash_linha[crypto_pwhash_STRBYTES + 2];
+    snprintf(hash_linha, sizeof(hash_linha), "%s\n", hash_armazenada);
+
+    if (!salvar_arquivo_atomico("senha_mestra.txt", hash_linha, strlen(hash_linha), 0))
     {
         printf("Erro ao salvar 'senha_mestra.txt'.\n");
         return 0;
     }
-
-    arquivo = fdopen(fd, "w");
-    if (arquivo == NULL)
-    {
-        close(fd);
-        printf("Erro ao salvar 'senha_mestra.txt'.\n");
-        return 0;
-    }
-
-    fprintf(arquivo, "%s\n", hash_armazenada);
-    fclose(arquivo);
 
     printf("Senha mestra e token de hardware configurados com sucesso! Acesso liberado.\n");
     return 1;
@@ -311,36 +371,68 @@ int alterar_senha_mestra(BancoDeDados *banco)
     }
     sodium_memzero(chave_antiga, sizeof(chave_antiga));
 
-    int fd_salt = open(caminho_salt, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd_salt != -1)
-    {
-        FILE *f_salt = fdopen(fd_salt, "wb");
-        if (f_salt != NULL)
-        {
-            fwrite(novo_salt, 1, sizeof(novo_salt), f_salt);
-            fclose(f_salt);
-        }
-        else
-        {
-            close(fd_salt);
-        }
-    }
+    char nova_hash_linha[crypto_pwhash_STRBYTES + 2];
+    snprintf(nova_hash_linha, sizeof(nova_hash_linha), "%s\n", nova_hash);
 
-    int fd_hash = open(caminho_senha, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd_hash != -1)
-    {
-        FILE *f_hash = fdopen(fd_hash, "w");
-        if (f_hash != NULL)
-        {
-            fprintf(f_hash, "%s\n", nova_hash);
-            fclose(f_hash);
-        }
-        else
-        {
-            close(fd_hash);
-        }
-    }
+    salvar_arquivo_atomico("salt.bin", novo_salt, sizeof(novo_salt), 1);
+    salvar_arquivo_atomico("senha_mestra.txt", nova_hash_linha, strlen(nova_hash_linha), 0);
 
     printf("Senha mestra alterada e banco re-encriptado com sucesso!\n");
+    return 1;
+}
+
+int alterar_senha_mestra_direto(BancoDeDados *banco, const char *senha_antiga, const char *nova_senha)
+{
+    if (senha_antiga == NULL || nova_senha == NULL || strlen(nova_senha) == 0)
+    {
+        return 0;
+    }
+
+    if (!autenticar_com_senha(senha_antiga))
+    {
+        return 0;
+    }
+
+    char nova_hash[crypto_pwhash_STRBYTES];
+    unsigned char novo_salt[crypto_pwhash_SALTBYTES];
+    unsigned char nova_chave[crypto_secretbox_KEYBYTES];
+
+    randombytes_buf(novo_salt, sizeof(novo_salt));
+
+    if (crypto_pwhash_str(
+            nova_hash,
+            nova_senha,
+            strlen(nova_senha),
+            crypto_pwhash_OPSLIMIT_INTERACTIVE,
+            crypto_pwhash_MEMLIMIT_INTERACTIVE) != 0)
+    {
+        return 0;
+    }
+
+    if (!derivar_chave(nova_senha, novo_salt, nova_chave))
+    {
+        return 0;
+    }
+
+    unsigned char chave_antiga[crypto_secretbox_KEYBYTES];
+    memcpy(chave_antiga, chave_mestra, sizeof(chave_antiga));
+
+    memcpy(chave_mestra, nova_chave, sizeof(chave_mestra));
+    sodium_memzero(nova_chave, sizeof(nova_chave));
+
+    if (!salvar_banco(banco))
+    {
+        memcpy(chave_mestra, chave_antiga, sizeof(chave_mestra));
+        sodium_memzero(chave_antiga, sizeof(chave_antiga));
+        return 0;
+    }
+    sodium_memzero(chave_antiga, sizeof(chave_antiga));
+
+    char nova_hash_linha[crypto_pwhash_STRBYTES + 2];
+    snprintf(nova_hash_linha, sizeof(nova_hash_linha), "%s\n", nova_hash);
+
+    salvar_arquivo_atomico("salt.bin", novo_salt, sizeof(novo_salt), 1);
+    salvar_arquivo_atomico("senha_mestra.txt", nova_hash_linha, strlen(nova_hash_linha), 0);
+
     return 1;
 }

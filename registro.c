@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sodium.h>
 #include "registro.h"
 
@@ -43,11 +44,9 @@ int banco_garantir_capacidade(BancoDeDados *banco, size_t capacidade_minima)
 
     for (size_t i = banco->capacidade; i < nova_capacidade; i++)
     {
+        memset(&novos_itens[i], 0, sizeof(Registro));
         novos_itens[i].ativo = 0;
         novos_itens[i].id = (int)i;
-        novos_itens[i].servico[0] = '\0';
-        novos_itens[i].user[0] = '\0';
-        novos_itens[i].senha[0] = '\0';
     }
 
     banco->itens = novos_itens;

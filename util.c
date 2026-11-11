@@ -5,6 +5,8 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/select.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <sodium.h>
 #include "util.h"
 
@@ -40,7 +42,7 @@ void ler_senha_oculta(const char *mensagem, char *buffer, size_t tamanho)
     printf("\n");
 }
 
-void gerar_senha_aleatoria(char *buffer, size_t tamanho)
+void gerar_senha_aleatoria(char *buffer, size_t comprimento)
 {
     static const char conjunto[] =
         "abcdefghijklmnopqrstuvwxyz"
@@ -50,17 +52,17 @@ void gerar_senha_aleatoria(char *buffer, size_t tamanho)
 
     size_t total_chars = sizeof(conjunto) - 1;
 
-    for (size_t i = 0; i < tamanho; i++)
+    for (size_t i = 0; i < comprimento; i++)
     {
         uint32_t indice = randombytes_uniform((uint32_t)total_chars);
         buffer[i] = conjunto[indice];
     }
-    buffer[tamanho] = '\0';
+    buffer[comprimento] = '\0';
 }
 
 static void limpar_clipboard_sistema(void)
 {
-    FILE *pipe = popen("wl-copy --clear 2>/dev/null || xclip -selection clipboard /dev/null 2>/dev/null", "w");
+    FILE *pipe = popen("wl-copy --clear 2>/dev/null || (echo -n | xclip -selection clipboard 2>/dev/null)", "w");
     if (pipe != NULL)
     {
         pclose(pipe);
@@ -72,15 +74,30 @@ static void agendar_limpeza_clipboard(void)
     pid_t pid = fork();
     if (pid == 0)
     {
-        setsid();
-        sleep(CLIPBOARD_TIMEOUT_SEGUNDOS);
-        limpar_clipboard_sistema();
-        _exit(0);
+        pid_t neto = fork();
+        if (neto > 0)
+        {
+            _exit(0);
+        }
+        else if (neto == 0)
+        {
+            setsid();
+            sleep(CLIPBOARD_TIMEOUT_SEGUNDOS);
+            limpar_clipboard_sistema();
+            _exit(0);
+        }
+        _exit(1);
+    }
+    else if (pid > 0)
+    {
+        waitpid(pid, NULL, 0);
     }
 }
 
 int copiar_para_clipboard(const char *texto)
 {
+    signal(SIGPIPE, SIG_IGN);
+
     FILE *pipe = popen("wl-copy 2>/dev/null || xclip -selection clipboard 2>/dev/null", "w");
     if (pipe == NULL)
     {

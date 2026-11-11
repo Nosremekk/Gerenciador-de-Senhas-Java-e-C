@@ -1,35 +1,44 @@
 # Gerenciador de Senhas em C
 
-Um gerenciador de credenciais de linha de comando desenvolvido em C, com foco em modularização, gerenciamento manual de memória, persistência de dados e segurança utilizando a biblioteca [libsodium](https://doc.libsodium.org/).
+Um gerenciador de credenciais de linha de comando desenvolvido em C, com foco em modularização, gerenciamento manual de memória, persistência de dados e segurança utilizando a biblioteca [libsodium](https://doc.libsodium.org/) e autenticação em dois fatores física (2FA/HSM) via microcontrolador Raspberry Pi Pico W.
 
-O projeto armazena credenciais localmente e utiliza uma senha mestra para autenticação e derivação da chave utilizada na criptografia das senhas.
+O projeto armazena credenciais localmente com criptografia autenticada, combinando a derivação da senha mestra com um desafio de hardware para garantir confidencialidade máxima.
 
 > Projeto desenvolvido com fins educacionais e de estudo de programação em C, sistemas Linux/POSIX, gerenciamento de memória, persistência de dados e conceitos de segurança aplicada.
 
 ## Funcionalidades
 
-### Autenticação
+### Autenticação & 2FA Físico (Raspberry Pi Pico W)
 
 - Criação de senha mestra na primeira execução.
 - Verificação da senha mestra utilizando Argon2id através da libsodium.
-- Derivação de uma chave de criptografia de 256 bits a partir da senha mestra.
+- **Autenticação de dois fatores por hardware (2FA/HSM)**: a chave criptográfica final combina a chave intermediária derivada por software com a resposta de desafio fornecida por um Raspberry Pi Pico W via comunicação serial:
+  1. Uma chave intermediária é derivada da senha mestra com **Argon2id** (`crypto_pwhash`).
+  2. O programa envia o salt via serial para o **Raspberry Pi Pico W**, que processa um HMAC e devolve uma assinatura de 32 bytes.
+  3. A chave de criptografia final de 256 bits é gerada pelo **XOR** entre a chave derivada em software e o segredo retornado pelo hardware:
+     $$\text{Chave Final} = \text{Argon2id}(\text{Senha Mestra}, \text{Salt}) \oplus \text{Resposta do Pico W}$$
+- Porta serial configurável por variável de ambiente (`PICO_SERIAL_PORT`), com padrão em `/dev/ttyACM0`.
 - Ocultação dos caracteres digitados no terminal utilizando `termios`.
 - Limpeza de buffers sensíveis utilizando `sodium_memzero`.
-- Autenticação de dois fatores por hardware (2FA/HSM) via porta serial (`/dev/ttyACM0`) com Raspberry Pi Pico W.
-- Composição da chave final de encriptação através de operação XOR entre a chave derivada por Argon2id e a resposta computada pelo token físico.
-  
-### Gerenciamento de credenciais
+- Bloqueio automático de sessão por inatividade (300 segundos).
+
+### Persistência Atômica e Permissões
+
+- Os dados são isolados no diretório `~/.gerenciador_senhas/` com permissão estrita `0700` e arquivos restritos a `0600` (POSIX).
+- Gravação segura utilizando escrita em ficheiro temporário (`.tmp`), sincronização com `fflush()` e substituição atômica através de `rename()`, prevenindo corrupção em caso de interrupção repentina de energia.
+
+### Gerenciamento de Credenciais
 
 - Adicionar credenciais.
 - Listar registros cadastrados.
 - Selecionar registros por ID.
-- Modificar registros.
-- Remover registros.
+- Modificar registros existentes.
+- Remover registros (com limpeza de memória dos dados deletados).
 - Buscar por ID.
 - Buscar parcialmente por serviço.
 - Buscar parcialmente por usuário.
-- Busca sem diferenciação entre letras maiúsculas e minúsculas.
-- Reutilização de IDs removidos.
+- Busca sem diferenciação entre letras maiúsculas e minúsculas (`case-insensitive`).
+- Reutilização inteligente de IDs removidos.
 
 Cada registro contém:
 
@@ -40,19 +49,55 @@ Usuário
 Senha
 ```
 
-O banco de dados utiliza uma estrutura dinâmica armazenada na heap e aumenta sua capacidade conforme necessário através de `realloc`.
+O banco de dados utiliza uma estrutura dinâmica armazenada na heap e aumenta sua capacidade conforme necessário através de `realloc`, com sanitização completa de memória residual.
 
 ## Criptografia
 
-A chave utilizada para a criptografia combina software e hardware:
-1. Uma chave intermediária é derivada da senha mestra com **Argon2id** (`crypto_pwhash`).
-2. O programa envia o salt via serial para o **Raspberry Pi Pico W**, que processa um HMAC e devolve uma assinatura de 32 bytes.
-3. A chave de criptografia final de 256 bits é gerada pelo **XOR** entre a chave derivada em software e o segredo retornado pelo hardware.
+As senhas armazenadas em disco são protegidas utilizando a biblioteca libsodium.
 
-### Persistência Atómica e Permissões
+O projeto utiliza:
 
-- Os dados são isolados no diretório `~/.gerenciador_senhas/` com permissão estrita `0700` e arquivos restritos a `0600` (POSIX).
-- Gravação segura utilizando escrita em ficheiro temporário (`.tmp`), sincronização com `fflush()` e substituição atómica através de `rename()`, prevenindo corrupção em caso de interrupção repentina de energia.
+```text
+crypto_secretbox_easy
+```
+
+com o algoritmo:
+
+```text
+XSalsa20-Poly1305
+```
+
+A operação fornece confidencialidade e integridade autenticada dos dados criptografados.
+
+A chave utilizada para a criptografia é derivada da senha mestra utilizando:
+
+```text
+Argon2id
+```
+
+através de:
+
+```text
+crypto_pwhash
+```
+
+O salt utilizado na derivação da chave é gerado aleatoriamente e armazenado separadamente (`salt.bin`). Toda gravação de banco, hash e salt utiliza escrita atômica via arquivos temporários e `rename()` para prevenir corrupção em caso de interrupção inesperada.
+
+## Modo Headless / Interface CLI (Integração GUI)
+
+Além do menu interativo no terminal, a aplicação suporta operação em modo headless/máquina, ideal para integração com frontends gráficos (como interfaces em JavaFX, Electron ou scripts automatizados):
+
+| Comando | Descrição | Entrada |
+| :--- | :--- | :--- |
+| `./gerenciador_senhas --auth` | Valida credenciais mestras e hardware | Senha mestra via `stdin` |
+| `./gerenciador_senhas --list` | Retorna credenciais no formato `id\|servico\|user\|senha` | Senha mestra via `stdin` |
+| `./gerenciador_senhas --add <servico> <usuario> <senha>` | Adiciona novo registro | Senha mestra via `stdin` |
+| `./gerenciador_senhas --delete <id>` | Remove credencial pelo ID | Senha mestra via `stdin` |
+| `./gerenciador_senhas --edit <id> <servico> <user> <senha>` | Modifica credencial existente | Senha mestra via `stdin` |
+| `./gerenciador_senhas --audit` | Retorna métricas no formato `AUDIT\|total\|fracas\|medias\|fortes\|muito_fortes\|repetidas` | Senha mestra via `stdin` |
+| `./gerenciador_senhas --export-csv <caminho>` | Exporta cofre descriptografado em formato CSV | Senha mestra via `stdin` |
+| `./gerenciador_senhas --backup <pasta>` | Cria cópia de segurança dos dados cifrados | Senha mestra via `stdin` |
+| `./gerenciador_senhas --change-master` | Altera a senha mestra e re-encripta o banco | Senha antiga (linha 1) e nova senha (linha 2) via `stdin` |
 
 ## Gerador de Senhas
 
@@ -64,7 +109,7 @@ randombytes_uniform
 
 da libsodium.
 
-As senhas podem possuir entre 8 e 64 caracteres e podem incluir:
+As senhas podem possuir entre 8 e 64 caracteres e incluem:
 
 - Letras minúsculas.
 - Letras maiúsculas.
@@ -77,13 +122,10 @@ O projeto possui um módulo de auditoria capaz de analisar as senhas armazenadas
 
 A análise considera fatores como:
 
-- Comprimento.
-- Variedade de caracteres.
-- Conjuntos de caracteres utilizados.
-- Estimativa de força.
-- Reutilização de senhas.
-
-As senhas são classificadas em diferentes níveis de força.
+- Comprimento da senha.
+- Variedade de classes de caracteres (maiúsculas, minúsculas, dígitos e símbolos).
+- Estimativa e pontuação de força (`FRACA`, `MEDIA`, `FORTE`, `MUITO FORTE`).
+- Detecção de reutilização de senhas entre serviços diferentes.
 
 ## Clipboard
 
@@ -103,15 +145,7 @@ xclip
 
 em ambientes X11.
 
-Após a cópia, um processo separado pode limpar automaticamente a área de transferência após 30 segundos.
-
-A implementação utiliza recursos POSIX como:
-
-```text
-fork()
-setsid()
-sleep()
-```
+Após a cópia, um processo desacoplado em segundo plano (*double-fork* sem criação de processos zumbis) limpa automaticamente a área de transferência após 30 segundos.
 
 ## Bloqueio Automático
 
@@ -123,40 +157,28 @@ O menu principal utiliza:
 select()
 ```
 
-para aguardar a entrada do usuário.
+para aguardar a entrada do usuário no descritor de arquivo do terminal.
 
-Após um período de inatividade:
+Após um período de inatividade (padrão de 300 segundos):
 
 1. A sessão é bloqueada.
-2. Dados sensíveis são removidos da memória.
-3. O usuário precisa se autenticar novamente.
-4. O banco de dados é carregado novamente após a autenticação.
-
-## Troca da Senha Mestra
-
-O programa permite alterar a senha mestra.
-
-O processo envolve:
-
-1. Confirmação da senha atual.
-2. Criação de uma nova senha mestra.
-3. Geração de uma nova chave derivada.
-4. Atualização dos dados de autenticação.
-5. Atualização da proteção do banco de dados.
+2. Dados sensíveis e a chave mestra são descarregados e zerados da memória RAM.
+3. O usuário precisa se autenticar novamente com senha e token físico.
+4. O banco de dados é recarregado com segurança após a reautenticação.
 
 ## Backup e Exportação
 
-### Backup
+### Backup Criptografado
 
-O programa permite criar backups dos arquivos utilizados pelo gerenciador.
+O programa permite criar backups dos arquivos de configuração e do cofre criptografado (`senhas.dat`, `senha_mestra.txt`, `salt.bin`).
 
-### Exportação CSV
+### Exportação CSV (RFC 4180)
 
-Também é possível exportar as credenciais para um arquivo CSV legível.
+Também é possível exportar as credenciais para um arquivo CSV legível e compatível com ferramentas externas. As aspas e delimitadores são devidamente tratados segundo a RFC 4180.
 
-Como essa operação gera um arquivo sem a mesma proteção criptográfica do banco, a exportação exige confirmação da senha mestra.
+Como essa operação gera um arquivo sem a proteção criptográfica do cofre, a exportação exige confirmação obrigatória da senha mestra.
 
-> O arquivo CSV contém informações sensíveis e deve ser protegido ou removido após o uso.
+> O arquivo CSV contém informações sensíveis e deve ser protegido ou removido com segurança após o uso.
 
 ## Estrutura do Projeto
 
@@ -165,6 +187,8 @@ Como essa operação gera um arquivo sem a mesma proteção criptográfica do ba
 ├── main.c
 ├── autenticacao.c
 ├── autenticacao.h
+├── hardware.c
+├── hardware.h
 ├── arquivo.c
 ├── arquivo.h
 ├── registro.c
@@ -175,8 +199,6 @@ Como essa operação gera um arquivo sem a mesma proteção criptográfica do ba
 ├── auditoria.h
 ├── util.c
 ├── util.h
-├── hardware.c
-├── hardware.h
 ├── Makefile
 ├── README.md
 └── LICENSE
@@ -184,155 +206,84 @@ Como essa operação gera um arquivo sem a mesma proteção criptográfica do ba
 
 ### `main.c`
 
-Ponto de entrada da aplicação.
+Ponto de entrada da aplicação. Responsável por inicializar a libsodium, despachar execuções em modo headless ou conduzir o loop interativo do menu principal com controle de inatividade e bloqueio.
 
-Responsável por:
+### `autenticacao.c` e `autenticacao.h`
 
-- Inicializar a aplicação.
-- Autenticar o usuário.
-- Inicializar o banco de dados.
-- Controlar o menu principal.
-- Gerenciar o fluxo principal da sessão.
+Responsável pelo ciclo de vida da autenticação e das chaves. Controla a validação por hash Argon2id, derivação de chave combinada com hardware, proteção atômica dos arquivos de salt/hash e processo de troca de senha mestra.
 
-### `autenticacao.c`
+### `hardware.c` e `hardware.h`
 
-Responsável pela autenticação e gerenciamento da senha mestra.
+Implementa a comunicação serial POSIX (`termios`, raw mode, baudrate 115200) com a chave física Raspberry Pi Pico W. Envia o desafio criptográfico e recebe a resposta do token para compor a chave final.
 
-Principais responsabilidades:
+### `arquivo.c` e `arquivo.h`
 
-- Criação da senha mestra.
-- Verificação da senha.
-- Derivação da chave criptográfica.
-- Gerenciamento do salt.
-- Troca da senha mestra.
+Responsável pela persistência e criptografia. Implementa leitura, serialização, deserialização, cifragem XSalsa20-Poly1305, escrita atômica com arquivos temporários, exportação CSV e backup de dados.
 
-### `arquivo.c`
+### `registro.c` e `registro.h`
 
-Responsável pela persistência dos dados.
+Gerencia a estrutura de dados dinâmica do banco de dados na heap, cuidando da alocação via `realloc`, sanitização prévia de memória, busca e reciclagem de IDs.
 
-Principais responsabilidades:
+### `operacoes.c` e `operacoes.h`
 
-- Carregar o banco de dados.
-- Salvar registros.
-- Criptografar dados sensíveis.
-- Descriptografar dados.
-- Realizar operações de backup e exportação.
+Contém os fluxos de trabalho do usuário no modo interativo (adicionar, listar, editar, excluir, buscar, exportar e gerar senhas).
 
-### `registro.c`
+### `auditoria.c` e `auditoria.h`
 
-Responsável pela estrutura de dados do banco.
+Responsável pela análise heurística de segurança das senhas cadastradas, classificando a complexidade e alertando sobre senhas duplicadas.
 
-Utiliza:
+### `util.c` e `util.h`
 
-```text
-malloc
-realloc
-free
-```
-
-para gerenciar dinamicamente os registros.
-
-Também implementa:
-
-- Inicialização.
-- Liberação de memória.
-- Expansão de capacidade.
-- Validação de IDs.
-- Busca de registros.
-
-### `operacoes.c`
-
-Contém os fluxos principais de interação com o usuário.
-
-Implementa operações como:
-
-- Adicionar credenciais.
-- Listar registros.
-- Modificar registros.
-- Deletar registros.
-- Pesquisar por ID.
-- Pesquisar por serviço.
-- Pesquisar por usuário.
-- Gerar senhas.
-- Copiar senhas.
-- Exportar e realizar backup.
-
-### `auditoria.c`
-
-Responsável pela análise das senhas armazenadas.
-
-Realiza:
-
-- Análise individual de senhas.
-- Classificação de força.
-- Verificação de características.
-- Detecção de reutilização.
-
-### `util.c`
-
-Contém funções auxiliares do projeto.
-
-Inclui:
-
-- Leitura de senhas sem exibir caracteres no terminal.
-- Geração aleatória de senhas.
-- Integração com clipboard.
-- Limpeza automática do clipboard.
-- Funções auxiliares de entrada.
-
-### `hardware.c` / `hardware.h`
-
-Responsável pela comunicação com o token de segurança físico (Raspberry Pi Pico W).
-
-Principais responsabilidades:
-- Configuração de parâmetros de porta serial POSIX (`termios`, raw mode, baudrate 115200).
-- Handshake e envio do desafio de hardware via `/dev/ttyACM0`.
-- Leitura e conversão da resposta criptográfica devolvida pelo microcontrolador.
+Funções utilitárias de suporte: leitura oculta de senha no terminal (`termios`), gerador aleatório criptográfico, integração com clipboard (Wayland/X11), gerenciamento de processos de limpeza e leitura com timeout (`select`).
 
 ## Pré-requisitos
 
 O projeto requer:
 
-- GCC ou outro compilador compatível com C.
+- GCC ou compilador compatível com C99/C11.
 - Make.
 - `pkg-config`.
-- libsodium.
-- Raspberry Pi Pico / Pico W com o firmware do token gravado.
-- Utilizador pertencente ao grupo dialout (para acesso à porta serial sem privilégios de
+- [libsodium](https://doc.libsodium.org/).
+- Microcontrolador Raspberry Pi Pico W com o firmware gravado conectado via USB serial.
 
-Para suporte ao clipboard:
+Para suporte à área de transferência:
 
-- `wl-clipboard` em Wayland.
-- Ou `xclip` em X11.
+- `wl-clipboard` em ambientes Wayland.
+- `xclip` em ambientes X11.
 
-## Instalação das dependências
+## Permissões da Chave de Hardware
+
+No Linux, o acesso a portas seriais como `/dev/ttyACM0` exige que o usuário pertença ao grupo `dialout` (ou `uucp` em algumas distribuições):
+
+```bash
+# Adicionar seu usuário ao grupo de portas seriais
+sudo usermod -aG dialout $USER
+```
+
+Após executar o comando, encerre e reinicie a sessão de login para aplicar a permissão.
+
+Caso seu dispositivo seja reconhecido em outra porta, defina a variável `PICO_SERIAL_PORT`:
+
+```bash
+export PICO_SERIAL_PORT=/dev/ttyACM1
+```
+
+## Instalação das Dependências
 
 ### Fedora
 
 ```bash
-sudo dnf install gcc make pkgconf-pkg-config libsodium-devel wl-clipboard
-```
-
-Para ambientes X11:
-
-```bash
-sudo dnf install xclip
+sudo dnf install gcc make pkgconf-pkg-config libsodium-devel wl-clipboard xclip
 ```
 
 ### Ubuntu / Debian
 
 ```bash
 sudo apt update
-sudo apt install build-essential make pkg-config libsodium-dev wl-clipboard
+sudo apt install build-essential make pkg-config libsodium-dev wl-clipboard xclip
 ```
 
-Para ambientes X11:
-
-```bash
-sudo apt install xclip
-```
-
-## Compilação
+## Compilação e Execução
 
 Clone o repositório:
 
@@ -341,19 +292,19 @@ git clone https://github.com/Nosremekk/Gerenciador-de-senhas-em-C.git
 cd Gerenciador-de-senhas-em-C
 ```
 
-Compile utilizando:
+Compile com otimizações e flags de segurança (Stack Protector, Fortify Source):
 
 ```bash
 make
 ```
 
-Execute com:
+Execute o gerenciador:
 
 ```bash
 ./gerenciador_senhas
 ```
 
-## Outros comandos
+## Outros Comandos
 
 Limpar arquivos compilados:
 
@@ -361,7 +312,7 @@ Limpar arquivos compilados:
 make clean
 ```
 
-Instalar:
+Instalar localmente em `~/.local/bin`:
 
 ```bash
 make install
@@ -375,65 +326,30 @@ make uninstall
 
 ## Tecnologias e Conceitos Utilizados
 
-- C
-- GCC
-- Make
-- Makefile
-- libsodium
-- Argon2id
-- XSalsa20-Poly1305
-- `crypto_secretbox`
-- `crypto_pwhash`
-- `randombytes_uniform`
-- `sodium_memzero`
-- Gerenciamento manual de memória
-- `malloc`
-- `realloc`
-- `free`
-- Structs
-- Ponteiros
-- Arquivos e persistência
-- POSIX
-- `termios`
-- `select`
-- `fork`
-- `setsid`
-- Clipboard em Wayland e X11
-- Raspberry Pi Pico W (RP2040)
+- C (C99 / C11)
+- GCC com flags de hardening (`-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`)
+- Make / Makefile
+- libsodium (`crypto_secretbox`, `crypto_pwhash`, `randombytes_uniform`, `sodium_memzero`)
+- Argon2id para derivação de chaves a partir de senhas
+- XSalsa20-Poly1305 para cifragem autenticada
+- Hardware Security Token / 2FA físico via microcontrolador (Raspberry Pi Pico W / RP2040)
 - MicroPython / Serial CDC
-- Comunicação Serial POSIX (termios)
 - HMAC-SHA256
-- Escrita Atómica (rename)
-
-## Objetivos do Projeto
-
-Este projeto foi desenvolvido como uma forma de estudar, na prática, diferentes áreas da programação em C.
-
-Entre os principais tópicos explorados estão:
-
-- Estruturas de dados.
-- Modularização.
-- Ponteiros.
-- Gerenciamento dinâmico de memória.
-- Arquivos e persistência.
-- Tratamento de entrada do usuário.
-- Programação em ambientes Linux.
-- APIs POSIX.
-- Processos.
-- Bibliotecas externas.
-- Criptografia aplicada.
-- Autenticação.
-- Gerenciamento de dados sensíveis.
-- Organização de projetos maiores em C.
+- Comunicação serial POSIX (`termios`, baud rate 115200, modo raw)
+- Gerenciamento dinâmico de memória (`malloc`, `realloc`, `free`, `memset`)
+- Prevenção de processos zumbis (*Double-fork* / *Daemonization*)
+- Chamadas de sistema POSIX (`select`, `fork`, `setsid`, `termios`, `pipe`, `rename`)
+- Persistência e Escrita Atômica (`rename`)
+- Integração de Clipboard para Wayland (`wl-copy`) e X11 (`xclip`)
+- Modo Headless para integração com interfaces gráficas externas
+- Formato CSV em conformidade com a RFC 4180
 
 ## Limitações e Observações
 
-Este projeto possui foco educacional.
+Este projeto possui foco educacional e experimental.
 
-Apesar de utilizar primitivas criptográficas modernas fornecidas pela libsodium, um gerenciador de senhas é uma aplicação de segurança crítica. A utilização em ambientes reais exige revisão de código, testes extensivos e auditoria de segurança independente.
-
-Não é recomendado utilizar versões experimentais do projeto como única forma de armazenamento de credenciais importantes.
+Apesar de utilizar primitivas criptográficas modernas fornecidas pela libsodium e reforço de autenticação por hardware, gerenciadores de senhas são aplicações de segurança crítica. Para ambientes de produção sensíveis, auditorias de segurança independentes e revisões continuadas de código são essenciais.
 
 ## Licença
 
-Este projeto está distribuído sob a licença MIT.
+Distribuído sob a licença MIT. Consulte o arquivo [LICENSE](LICENSE) para mais informações.

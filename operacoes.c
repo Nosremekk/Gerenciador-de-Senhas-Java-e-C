@@ -44,6 +44,11 @@ static void ler_string(const char *mensagem, char *destino, size_t tamanho)
         printf("%s", mensagem);
         if (fgets(destino, tamanho, stdin) == NULL)
         {
+            if (feof(stdin))
+            {
+                printf("\nFim de entrada detectado. Encerrando.\n");
+                exit(0);
+            }
             printf("Erro ao ler entrada.\n");
             continue;
         }
@@ -76,6 +81,11 @@ static int ler_inteiro(const char *mensagem)
         printf("%s", mensagem);
         if (fgets(entrada, sizeof(entrada), stdin) == NULL)
         {
+            if (feof(stdin))
+            {
+                printf("\nFim de entrada detectado. Encerrando.\n");
+                exit(0);
+            }
             printf("Erro ao ler entrada.\n");
             continue;
         }
@@ -282,6 +292,9 @@ void deletar_registro(BancoDeDados *banco)
         printf("Erro ao salvar alteracoes.\n");
         return;
     }
+    sodium_memzero(r->senha, sizeof(r->senha));
+    r->servico[0] = '\0';
+    r->user[0] = '\0';
     printf("Registro removido.\n");
 }
 

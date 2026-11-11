@@ -1,10 +1,9 @@
-cat << 'EOF' > .gitignore
 *.o
 gerenciador
+gerenciador_senhas
 *.dat
 *.tmp
 *.bin
 senha_mestra.txt
 senhas.txt
 salt.bin
-EOF
