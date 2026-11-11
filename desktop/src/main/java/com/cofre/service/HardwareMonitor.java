@@ -11,9 +11,16 @@ import java.util.concurrent.TimeUnit;
 
 public class HardwareMonitor {
 
-    private static final String DISPOSITIVO = "/dev/ttyACM0";
     private static final BooleanProperty conectado = new SimpleBooleanProperty(false);
     private static ScheduledExecutorService scheduler;
+
+    public static String obterDispositivoSerial() {
+        String env = System.getenv("PICO_SERIAL_PORT");
+        if (env != null && !env.isBlank()) {
+            return env.trim();
+        }
+        return "/dev/ttyACM0";
+    }
 
     public static BooleanProperty conectadoProperty() {
         return conectado;
@@ -28,7 +35,7 @@ public class HardwareMonitor {
             return;
         }
 
-        conectado.set(new File(DISPOSITIVO).exists());
+        conectado.set(new File(obterDispositivoSerial()).exists());
 
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "usb-monitor-thread");
@@ -37,7 +44,7 @@ public class HardwareMonitor {
         });
 
         scheduler.scheduleAtFixedRate(() -> {
-            boolean existe = new File(DISPOSITIVO).exists();
+            boolean existe = new File(obterDispositivoSerial()).exists();
             if (existe != conectado.get()) {
                 Platform.runLater(() -> conectado.set(existe));
             }
