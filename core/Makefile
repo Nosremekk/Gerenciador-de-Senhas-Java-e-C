@@ -1,15 +1,20 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security $(shell pkg-config --cflags libsodium)
+CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE $(shell pkg-config --cflags libsodium)
+LDFLAGS = -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 LIBS = $(shell pkg-config --libs libsodium)
 PREFIX ?= $(HOME)/.local/bin
 TARGET = gerenciador_senhas
 
-.PHONY: all install uninstall clean
+.PHONY: all install uninstall clean sanitize
 
 all: $(TARGET)
 
 $(TARGET): main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o
-	$(CC) $(CFLAGS) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o -o $(TARGET) $(LIBS)
+	$(CC) $(CFLAGS) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o -o $(TARGET) $(LDFLAGS) $(LIBS)
+
+sanitize: CFLAGS += -fsanitize=address,undefined -g
+sanitize: LDFLAGS += -fsanitize=address,undefined
+sanitize: clean all
 
 main.o: main.c registro.h arquivo.h autenticacao.h operacoes.h auditoria.h
 	$(CC) $(CFLAGS) -c main.c
