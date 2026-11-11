@@ -70,20 +70,20 @@ Todas as vulnerabilidades foram categorizadas com evidências técnicas, cenári
 
 ## 4. Matriz de Vulnerabilidades e Riscos
 
-| ID | Classificação | Severidade | Componente | Arquivos Afetados |
-| :--- | :--- | :--- | :--- | :--- |
-| **VULN-01** | Confirmada | **Alta** | IPC / Exposição de Processo | `desktop/BackendService.java`, `core/main.c` |
-| **VULN-02** | Confirmada | **Alta** | IPC / Parsing e Injeção | `core/main.c`, `desktop/BackendService.java` |
-| **VULN-03** | Confirmada | **Alta** | Cripto / Rotação de Senha | `core/autenticacao.c` |
-| **VULN-04** | Confirmada | **Alta** | Hardware / Replay de Desafio | `core/autenticacao.c`, `core/hardware.c` |
-| **VULN-05** | Confirmada | **Média** | Memória / Desserialização | `core/arquivo.c`, `core/registro.h` |
-| **VULN-06** | Confirmada | **Média** | IPC / Deadlock por Timeout | `desktop/BackendService.java` |
-| **VULN-07** | Confirmada | **Média** | Persistência / `fsync` e Umask | `core/arquivo.c`, `core/autenticacao.c` |
-| **VULN-08** | Confirmada | **Média** | Hardware / Discrepância de Porta | `desktop/HardwareMonitor.java` |
-| **RISK-01** | Risco / Limitação | **Média** | Concorrência entre Instâncias | `core/arquivo.c` |
-| **RISK-02** | Risco / Limitação | **Média** | Memória JVM / Imutabilidade | `desktop/model/Credencial.java` |
-| **RISK-03** | Risco / Limitação | **Baixa** | Compilador / Hardening ELF | `core/Makefile` |
-| **LIMIT-01**| Limitação | **Informativa**| Firmware Pico W Inacessível | Firmware externo (fora do repositório) |
+| ID | Classificação | Severidade | Componente | Status Atual | Arquivos Afetados |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **VULN-01** | Confirmada | **Alta** | IPC / Exposição de Processo | **Corrigida (FASE 3.3)** | `desktop/BackendService.java`, `core/main.c` |
+| **VULN-02** | Confirmada | **Alta** | IPC / Parsing e Injeção | **Corrigida (FASE 3.3)** | `core/main.c`, `desktop/BackendService.java` |
+| **VULN-03** | Confirmada | **Alta** | Cripto / Rotação de Senha | *Aguardando Aprovação (Item 5)* | `core/autenticacao.c` |
+| **VULN-04** | Confirmada | **Alta** | Hardware / Replay de Desafio | *Aguardando Aprovação (Item 6)* | `core/autenticacao.c`, `core/hardware.c` |
+| **VULN-05** | Confirmada | **Média** | Memória / Desserialização | **Corrigida (FASE 3.3)** | `core/arquivo.c`, `core/registro.h`, `core/registro.c` |
+| **VULN-06** | Confirmada | **Média** | IPC / Deadlock por Timeout | **Corrigida (FASE 3.3)** | `desktop/BackendService.java` |
+| **VULN-07** | Confirmada | **Média** | Persistência / `fsync` e Umask | **Corrigida (FASE 3.3)** | `core/arquivo.c`, `core/autenticacao.c`, `core/main.c` |
+| **VULN-08** | Confirmada | **Média** | Hardware / Discrepância de Porta | **Corrigida (FASE 3.3)** | `desktop/HardwareMonitor.java` |
+| **RISK-01** | Risco / Limitação | **Média** | Concorrência entre Instâncias | **Corrigida (flock implementado)** | `core/arquivo.c`, `core/arquivo.h` |
+| **RISK-02** | Risco / Limitação | **Média** | Memória JVM / Imutabilidade | *Limitação da JVM* | `desktop/model/Credencial.java` |
+| **RISK-03** | Risco / Limitação | **Baixa** | Compilador / Hardening ELF | **Corrigida (Flags adicionadas)** | `core/Makefile` |
+| **LIMIT-01**| Limitação | **Informativa**| Firmware Pico W Inacessível | *Pendente de Código do Firmware* | Firmware externo (fora do repositório) |
 
 ---
 
