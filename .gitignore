@@ -1,0 +1,48 @@
+# ==============================================================================
+# Repositorios originais preservados (evitar repositorios aninhados / submodulos)
+# ==============================================================================
+/Gerenciador de senhas/
+/gerenciador-gui/
+
+# ==============================================================================
+# Binarios e objetos compilados (C e Java)
+# ==============================================================================
+*.o
+*.class
+*.jar
+gerenciador
+gerenciador_senhas
+core/gerenciador_senhas
+desktop/target/
+target/
+dependency-reduced-pom.xml
+
+# ==============================================================================
+# Arquivos de dados sensiveis, cofres locais e backups
+# ==============================================================================
+*.dat
+*.tmp
+*.bin
+senha_mestra.txt
+senhas.txt
+salt.bin
+*.csv
+.gerenciador_senhas/
+
+# ==============================================================================
+# Configuracoes de IDEs e editores
+# ==============================================================================
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# ==============================================================================
+# Logs e arquivos temporarios do sistema
+# ==============================================================================
+*.log
+.DS_Store
+*~
+*.swp
