@@ -6,31 +6,57 @@ import com.cofre.model.ResultadoAuditoria;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 public class BackendService {
 
     private static final Object LOCK = new Object();
+    private static final int TIMEOUT_SEGUNDOS = 15;
 
     private static String obterCaminhoBinario() {
         String local = System.getProperty("user.home") + "/.local/bin/gerenciador_senhas";
         if (new File(local).canExecute()) {
             return local;
         }
-        String[] caminhos = {"/usr/local/bin/gerenciador_senhas", "/usr/bin/gerenciador_senhas"};
+
+        String[] caminhos = {
+                "/usr/local/bin/gerenciador_senhas",
+                "/usr/bin/gerenciador_senhas",
+                "core/gerenciador_senhas",
+                "../core/gerenciador_senhas"
+        };
         for (String c : caminhos) {
-            if (new File(c).canExecute()) {
-                return c;
+            File f = new File(c);
+            if (f.canExecute()) {
+                return f.getAbsolutePath();
             }
         }
-        return "gerenciador_senhas";
+
+        // Caso nenhum caminho seguro explícito exista, lança erro em vez de confiar cegamente em PATH
+        throw new IllegalStateException("Executável 'gerenciador_senhas' não encontrado nos caminhos seguros autorizados (~/.local/bin, /usr/local/bin, /usr/bin ou core/).");
     }
 
     private static boolean verificarPicoConectado() {
         return HardwareMonitor.isConectado();
     }
 
-    private static void escreverStdin(Process p, String... linhas) throws IOException {
+    private static String b64(String texto) {
+        if (texto == null) return "";
+        return Base64.getEncoder().encodeToString(texto.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decodificarB64(String b64) {
+        if (b64 == null || b64.isBlank()) return "";
+        try {
+            return new String(Base64.getDecoder().decode(b64.trim()), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
+    }
+
+    private static void enviarLinhasStdin(Process p, String... linhas) throws IOException {
         try (BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8))) {
             for (String linha : linhas) {
@@ -41,27 +67,41 @@ public class BackendService {
         }
     }
 
-    private static int executarComStdin(ProcessBuilder pb, String... linhas) {
+    private static boolean executarComandoIpcSimples(String comando, String... linhasPayload) {
         synchronized (LOCK) {
+            Process p = null;
             try {
-                pb.redirectErrorStream(true);
-                Process p = pb.start();
-                escreverStdin(p, linhas);
-                try (InputStream in = p.getInputStream()) {
-                    in.readAllBytes();
+                ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                p = pb.start();
+
+                String[] todasLinhas = new String[linhasPayload.length + 1];
+                todasLinhas[0] = comando;
+                System.arraycopy(linhasPayload, 0, todasLinhas, 1, linhasPayload.length);
+
+                enviarLinhasStdin(p, todasLinhas);
+
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    String resposta = reader.readLine();
+                    boolean terminado = p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                    if (!terminado) {
+                        p.destroyForcibly();
+                        return false;
+                    }
+                    return (resposta != null && resposta.startsWith("OK") && p.exitValue() == 0);
                 }
-                return p.waitFor();
             } catch (Exception e) {
-                e.printStackTrace();
-                return -1;
+                if (p != null && p.isAlive()) {
+                    p.destroyForcibly();
+                }
+                return false;
             }
         }
     }
 
     public static boolean autenticar(String senhaMestra) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--auth");
-        return executarComStdin(pb, senhaMestra) == 0;
+        return executarComandoIpcSimples("AUTH", b64(senhaMestra));
     }
 
     public static List<Credencial> carregarCredenciais(String senhaMestra) {
@@ -69,29 +109,48 @@ public class BackendService {
         if (!verificarPicoConectado()) return lista;
 
         synchronized (LOCK) {
+            Process p = null;
             try {
-                ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--list");
-                pb.redirectErrorStream(true);
-                Process p = pb.start();
-                escreverStdin(p, senhaMestra);
+                ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                p = pb.start();
+
+                enviarLinhasStdin(p, "LIST", b64(senhaMestra));
 
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    String header = reader.readLine();
+                    if (header == null || !header.startsWith("OK")) {
+                        p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                        return lista;
+                    }
+
                     String linha;
                     while ((linha = reader.readLine()) != null) {
-                        String[] partes = linha.split("\\|", 4);
-                        if (partes.length == 4) {
-                            try {
-                                int id = Integer.parseInt(partes[0].trim());
-                                lista.add(new Credencial(id, partes[1], partes[2], partes[3]));
-                            } catch (NumberFormatException ignored) {
+                        if (linha.equals("END")) break;
+                        if (linha.startsWith("ITEM|")) {
+                            String[] partes = linha.split("\\|", 5);
+                            if (partes.length == 5) {
+                                try {
+                                    int id = Integer.parseInt(partes[1].trim());
+                                    String servico = decodificarB64(partes[2]);
+                                    String usuario = decodificarB64(partes[3]);
+                                    String senha = decodificarB64(partes[4]);
+                                    lista.add(new Credencial(id, servico, usuario, senha));
+                                } catch (NumberFormatException ignored) {
+                                }
                             }
                         }
                     }
                 }
-                p.waitFor();
+
+                boolean terminado = p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                if (!terminado) {
+                    p.destroyForcibly();
+                }
             } catch (Exception e) {
-                e.printStackTrace();
+                if (p != null && p.isAlive()) {
+                    p.destroyForcibly();
+                }
             }
         }
         return lista;
@@ -99,79 +158,84 @@ public class BackendService {
 
     public static boolean adicionarCredencial(String senhaMestra, String servico, String usuario, String senha) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--add", servico, usuario, senha);
-        return executarComStdin(pb, senhaMestra) == 0;
+        return executarComandoIpcSimples("ADD", b64(senhaMestra), b64(servico), b64(usuario), b64(senha));
     }
 
     public static boolean deletarCredencial(String senhaMestra, int id) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--delete", String.valueOf(id));
-        return executarComStdin(pb, senhaMestra) == 0;
+        return executarComandoIpcSimples("DELETE", b64(senhaMestra), String.valueOf(id));
     }
 
     public static boolean editarCredencial(String senhaMestra, int id, String servico, String usuario, String senha) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--edit", String.valueOf(id), servico, usuario, senha);
-        return executarComStdin(pb, senhaMestra) == 0;
+        return executarComandoIpcSimples("EDIT", b64(senhaMestra), String.valueOf(id), b64(servico), b64(usuario), b64(senha));
     }
 
     public static ResultadoAuditoria executarAuditoria(String senhaMestra) {
         if (!verificarPicoConectado()) return null;
 
         synchronized (LOCK) {
+            Process p = null;
             try {
-                ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--audit");
-                pb.redirectErrorStream(true);
-                Process p = pb.start();
-                escreverStdin(p, senhaMestra);
+                ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                p = pb.start();
+
+                enviarLinhasStdin(p, "AUDIT", b64(senhaMestra));
 
                 ResultadoAuditoria res = null;
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                    String linha;
-                    while ((linha = reader.readLine()) != null) {
-                        if (linha.startsWith("AUDIT|")) {
-                            String[] f = linha.split("\\|");
-                            if (f.length >= 7) {
-                                try {
-                                    res = new ResultadoAuditoria(
-                                            Integer.parseInt(f[1].trim()),
-                                            Integer.parseInt(f[2].trim()),
-                                            Integer.parseInt(f[3].trim()),
-                                            Integer.parseInt(f[4].trim()),
-                                            Integer.parseInt(f[5].trim()),
-                                            Integer.parseInt(f[6].trim())
-                                    );
-                                } catch (NumberFormatException ignored) {
+                    String header = reader.readLine();
+                    if (header != null && header.startsWith("OK")) {
+                        String linha;
+                        while ((linha = reader.readLine()) != null) {
+                            if (linha.startsWith("AUDIT|")) {
+                                String[] f = linha.split("\\|");
+                                if (f.length >= 7) {
+                                    try {
+                                        res = new ResultadoAuditoria(
+                                                Integer.parseInt(f[1].trim()),
+                                                Integer.parseInt(f[2].trim()),
+                                                Integer.parseInt(f[3].trim()),
+                                                Integer.parseInt(f[4].trim()),
+                                                Integer.parseInt(f[5].trim()),
+                                                Integer.parseInt(f[6].trim())
+                                        );
+                                        break;
+                                    } catch (NumberFormatException ignored) {
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                p.waitFor();
+
+                boolean terminado = p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                if (!terminado) {
+                    p.destroyForcibly();
+                }
                 return res;
             } catch (Exception e) {
-                e.printStackTrace();
+                if (p != null && p.isAlive()) {
+                    p.destroyForcibly();
+                }
+                return null;
             }
         }
-        return null;
     }
 
     public static boolean exportarCsv(String senhaMestra, String caminhoArquivo) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--export-csv", caminhoArquivo);
-        return executarComStdin(pb, senhaMestra) == 0;
+        return executarComandoIpcSimples("EXPORT_CSV", b64(senhaMestra), b64(caminhoArquivo));
     }
 
     public static boolean exportarBackup(String senhaMestra, String pastaDestino) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--backup", pastaDestino);
-        return executarComStdin(pb, senhaMestra) == 0;
+        return executarComandoIpcSimples("BACKUP", b64(senhaMestra), b64(pastaDestino));
     }
 
     public static boolean alterarSenhaMestra(String senhaAtual, String novaSenha) {
         if (!verificarPicoConectado()) return false;
-        ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--change-master");
-        return executarComStdin(pb, senhaAtual, novaSenha) == 0;
+        return executarComandoIpcSimples("CHANGE_MASTER", b64(senhaAtual), b64(novaSenha));
     }
 }
