@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security $(shell pkg-config --cflags libsodium)
 LIBS = $(shell pkg-config --libs libsodium)
-PREFIX = $(HOME)/.local/bin
+PREFIX ?= $(HOME)/.local/bin
 TARGET = gerenciador_senhas
 
 .PHONY: all install uninstall clean

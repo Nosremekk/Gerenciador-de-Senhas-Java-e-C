@@ -2,13 +2,18 @@
 set -e
 
 echo "=== 1. Compilando e instalando o backend em C ==="
-if [ -d "../Gerenciador-de-senhas-em-C" ]; then
+if [ -d "../core" ]; then
+    cd ../core
+    make clean && make
+    make install
+    cd -
+elif [ -d "../Gerenciador-de-senhas-em-C" ]; then
     cd ../Gerenciador-de-senhas-em-C
     make clean && make
-    sudo make install
+    make install
     cd -
 else
-    echo "Pasta '../Gerenciador-de-senhas-em-C' não encontrada. Verifique se o binário 'gerenciador_senhas' já está no PATH."
+    echo "Diretório core do backend não encontrado. Verifique se o binário 'gerenciador_senhas' já está no PATH."
 fi
 
 echo "=== 2. Compilando o pacote JavaFX (Fat JAR) ==="
