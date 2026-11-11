@@ -13,12 +13,14 @@ import javafx.beans.value.ChangeListener;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
+import javafx.collections.transformation.SortedList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
@@ -57,6 +59,8 @@ public class DashboardView {
 
     public void exibir(Stage palco) {
         palco.setTitle("Cofre de Senhas - Painel");
+        palco.setMinWidth(750);
+        palco.setMinHeight(420);
 
         TextField campoBusca = new TextField();
         campoBusca.setPromptText("🔍 Buscar serviço ou usuário...");
@@ -113,11 +117,16 @@ public class DashboardView {
             dadosFiltrados.setPredicate(cred -> {
                 if (novo == null || novo.isBlank()) return true;
                 String filtro = novo.toLowerCase();
-                return cred.getServico().toLowerCase().contains(filtro) ||
-                        cred.getUsuario().toLowerCase().contains(filtro);
+                String s = cred.getServico();
+                String u = cred.getUsuario();
+                return (s != null && s.toLowerCase().contains(filtro)) ||
+                        (u != null && u.toLowerCase().contains(filtro));
             });
         });
-        tabela.setItems(dadosFiltrados);
+
+        SortedList<Credencial> dadosOrdenados = new SortedList<>(dadosFiltrados);
+        dadosOrdenados.comparatorProperty().bind(tabela.comparatorProperty());
+        tabela.setItems(dadosOrdenados);
 
         Label labelStatus = new Label("Carregando...");
         labelStatus.getStyleClass().add("status-info");
@@ -189,6 +198,14 @@ public class DashboardView {
         btnCopiar.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull());
         btnEditar.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull());
         btnExcluir.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull());
+
+        tabela.setOnKeyPressed(event -> {
+            if (event.getCode() == KeyCode.DELETE || event.getCode() == KeyCode.BACK_SPACE) {
+                if (!btnExcluir.isDisabled()) btnExcluir.fire();
+            } else if (event.getCode() == KeyCode.ENTER) {
+                if (!btnEditar.isDisabled()) btnEditar.fire();
+            }
+        });
 
         tabela.setRowFactory(tv -> {
             TableRow<Credencial> row = new TableRow<>();
@@ -320,6 +337,18 @@ public class DashboardView {
         recarregarTabela(labelStatus);
     }
 
+    private void vincularInatividade(Scene cena) {
+        if (cena == null) return;
+        Runnable reset = () -> {
+            if (timerInatividade != null) {
+                timerInatividade.stop();
+                timerInatividade.play();
+            }
+        };
+        cena.addEventFilter(MouseEvent.ANY, e -> reset.run());
+        cena.addEventFilter(KeyEvent.ANY, e -> reset.run());
+    }
+
     private Stage exibirFeedbackHardware(Stage palcoPai, String mensagem) {
         Stage stageFeedback = new Stage(StageStyle.TRANSPARENT);
         stageFeedback.initModality(Modality.APPLICATION_MODAL);
@@ -343,6 +372,7 @@ public class DashboardView {
         Scene scene = new Scene(box);
         scene.setFill(Color.TRANSPARENT);
         ThemeManager.applyTheme(scene);
+        vincularInatividade(scene);
 
         stageFeedback.setScene(scene);
         stageFeedback.show();
@@ -354,6 +384,7 @@ public class DashboardView {
         modal.initModality(Modality.WINDOW_MODAL);
         modal.initOwner(palcoPai);
         modal.setTitle("Alterar Senha Mestra");
+        modal.setResizable(false);
 
         PasswordField txtAtual = new PasswordField();
         txtAtual.setPromptText("Senha Mestra Atual");
@@ -370,6 +401,10 @@ public class DashboardView {
         Button btnConfirmar = new Button("Re-encriptar Cofre");
         btnConfirmar.getStyleClass().add("btn-danger");
         btnConfirmar.setMaxWidth(Double.MAX_VALUE);
+
+        txtAtual.setOnAction(e -> txtNova.requestFocus());
+        txtNova.setOnAction(e -> txtConfirma.requestFocus());
+        txtConfirma.setOnAction(e -> btnConfirmar.fire());
 
         btnConfirmar.setOnAction(e -> {
             String atual = txtAtual.getText();
@@ -422,8 +457,10 @@ public class DashboardView {
 
         Scene cena = new Scene(layout, 400, 300);
         ThemeManager.applyTheme(cena);
+        vincularInatividade(cena);
         modal.setScene(cena);
         modal.show();
+        Platform.runLater(txtAtual::requestFocus);
     }
 
     private void copiarComLimpezaAutomatica(String senha, Label labelStatus) {
@@ -467,15 +504,7 @@ public class DashboardView {
         timerInatividade.setCycleCount(1);
         timerInatividade.play();
 
-        Runnable resetarInatividade = () -> {
-            if (timerInatividade != null) {
-                timerInatividade.stop();
-                timerInatividade.play();
-            }
-        };
-
-        cena.addEventFilter(MouseEvent.ANY, e -> resetarInatividade.run());
-        cena.addEventFilter(KeyEvent.ANY, e -> resetarInatividade.run());
+        vincularInatividade(cena);
     }
 
     private void bloquearCofre(Stage palco, String motivo) {
@@ -494,6 +523,7 @@ public class DashboardView {
             HardwareMonitor.conectadoProperty().removeListener(listenerHardware);
         }
 
+        this.senhaMestra = null;
         dados.clear();
         new MainApp(motivo).start(palco);
     }
@@ -516,6 +546,7 @@ public class DashboardView {
         modal.initOwner(palcoPai);
         boolean isEdicao = (credencialExistente != null);
         modal.setTitle(isEdicao ? "Editar Credencial" : "Nova Credencial");
+        modal.setResizable(false);
 
         Label lblTituloModal = new Label(isEdicao ? "✏️ Editar Credencial" : "➕ Nova Credencial");
         lblTituloModal.getStyleClass().add("title-label");
@@ -551,12 +582,16 @@ public class DashboardView {
                 txtSenhaOculta.setVisible(true);
                 txtSenhaOculta.setManaged(true);
                 btnToggleOlho.setText("👁️");
+                txtSenhaOculta.requestFocus();
+                txtSenhaOculta.positionCaret(txtSenhaOculta.getText().length());
             } else {
                 txtSenhaOculta.setVisible(false);
                 txtSenhaOculta.setManaged(false);
                 txtSenhaVisivel.setVisible(true);
                 txtSenhaVisivel.setManaged(true);
                 btnToggleOlho.setText("🙈");
+                txtSenhaVisivel.requestFocus();
+                txtSenhaVisivel.positionCaret(txtSenhaVisivel.getText().length());
             }
         });
 
@@ -599,6 +634,17 @@ public class DashboardView {
         btnSalvar.getStyleClass().add("btn-success");
         btnSalvar.setMaxWidth(Double.MAX_VALUE);
 
+        txtServico.setOnAction(e -> txtUsuario.requestFocus());
+        txtUsuario.setOnAction(e -> {
+            if (txtSenhaVisivel.isVisible()) {
+                txtSenhaVisivel.requestFocus();
+            } else {
+                txtSenhaOculta.requestFocus();
+            }
+        });
+        txtSenhaOculta.setOnAction(e -> btnSalvar.fire());
+        txtSenhaVisivel.setOnAction(e -> btnSalvar.fire());
+
         btnSalvar.setOnAction(e -> {
             String s = txtServico.getText().trim();
             String u = txtUsuario.getText().trim();
@@ -640,9 +686,11 @@ public class DashboardView {
 
         Scene cenaModal = new Scene(layoutModal, 420, 390);
         ThemeManager.applyTheme(cenaModal);
+        vincularInatividade(cenaModal);
 
         modal.setScene(cenaModal);
         modal.show();
+        Platform.runLater(txtServico::requestFocus);
     }
 
     private void abrirModalAuditoria(Stage palcoPai) {
@@ -650,6 +698,7 @@ public class DashboardView {
         modal.initModality(Modality.WINDOW_MODAL);
         modal.initOwner(palcoPai);
         modal.setTitle("Auditoria de Segurança do Cofre");
+        modal.setResizable(false);
 
         Label lblTitulo = new Label("🛡️ Auditoria de Segurança");
         lblTitulo.getStyleClass().add("title-label");
@@ -703,6 +752,7 @@ public class DashboardView {
 
         Scene cena = new Scene(layout, 420, 360);
         ThemeManager.applyTheme(cena);
+        vincularInatividade(cena);
         modal.setScene(cena);
         modal.show();
     }

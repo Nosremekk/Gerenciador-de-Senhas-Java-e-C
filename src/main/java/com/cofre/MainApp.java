@@ -8,21 +8,27 @@ import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
+import javafx.scene.canvas.Canvas;
+import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.TextField;
+import javafx.scene.image.Image;
+import javafx.scene.image.WritableImage;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.ArcType;
 import javafx.stage.Stage;
 
 public class MainApp extends Application {
 
     private final String mensagemAviso;
-    private ChangeListener<Boolean> listenerConexao;
+    private static ChangeListener<Boolean> listenerConexao;
 
     public MainApp() {
         this(null);
@@ -32,9 +38,32 @@ public class MainApp extends Application {
         this.mensagemAviso = mensagemAviso;
     }
 
+    private static Image gerarIconeJanela() {
+        Canvas canvas = new Canvas(64, 64);
+        GraphicsContext gc = canvas.getGraphicsContext2D();
+        gc.setFill(Color.web("#1e1e2e"));
+        gc.fillRoundRect(0, 0, 64, 64, 16, 16);
+        gc.setFill(Color.web("#89b4fa"));
+        gc.fillRoundRect(14, 26, 36, 26, 8, 8);
+        gc.setStroke(Color.web("#eed49f"));
+        gc.setLineWidth(5);
+        gc.strokeArc(21, 12, 22, 24, 0, 180, ArcType.OPEN);
+        gc.setFill(Color.web("#181926"));
+        gc.fillOval(30, 36, 4, 4);
+        WritableImage img = new WritableImage(64, 64);
+        canvas.snapshot(null, img);
+        return img;
+    }
+
     @Override
     public void start(Stage palco) {
         palco.setTitle("Cofre de Senhas - Hardware 2FA");
+        palco.setMinWidth(420);
+        palco.setMinHeight(460);
+
+        if (palco.getIcons().isEmpty()) {
+            palco.getIcons().add(gerarIconeJanela());
+        }
 
         HardwareMonitor.iniciarMonitoramento();
 
@@ -81,7 +110,8 @@ public class MainApp extends Application {
                 campoSenhaOculta.setManaged(true);
                 btnToggleVerSenha.setText("👁️");
                 campoSenhaOculta.requestFocus();
-                campoSenhaOculta.positionCaret(campoSenhaOculta.getText().length());
+                String txt = campoSenhaOculta.getText();
+                campoSenhaOculta.positionCaret(txt != null ? txt.length() : 0);
             } else {
                 campoSenhaOculta.setVisible(false);
                 campoSenhaOculta.setManaged(false);
@@ -89,7 +119,8 @@ public class MainApp extends Application {
                 campoSenhaVisivel.setManaged(true);
                 btnToggleVerSenha.setText("🙈");
                 campoSenhaVisivel.requestFocus();
-                campoSenhaVisivel.positionCaret(campoSenhaVisivel.getText().length());
+                String txt = campoSenhaVisivel.getText();
+                campoSenhaVisivel.positionCaret(txt != null ? txt.length() : 0);
             }
         });
 
@@ -131,7 +162,7 @@ public class MainApp extends Application {
             }
 
             String senha = campoSenhaOculta.getText();
-            if (senha.isEmpty()) return;
+            if (senha == null || senha.isEmpty()) return;
 
             botaoEntrar.disableProperty().unbind();
             botaoEntrar.setDisable(true);
@@ -155,6 +186,7 @@ public class MainApp extends Application {
                     if (sucesso) {
                         if (listenerConexao != null) {
                             HardwareMonitor.conectadoProperty().removeListener(listenerConexao);
+                            listenerConexao = null;
                         }
                         new DashboardView(senha).exibir(palco);
                     } else {

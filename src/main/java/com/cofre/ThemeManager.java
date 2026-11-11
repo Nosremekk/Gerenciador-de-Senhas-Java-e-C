@@ -1,6 +1,9 @@
 package com.cofre;
 
 import javafx.application.Platform;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.beans.property.SimpleObjectProperty;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Tooltip;
@@ -42,34 +45,39 @@ public class ThemeManager {
 
     private static final String PREF_KEY_THEME = "app_theme_mode";
     private static final Preferences prefs = Preferences.userNodeForPackage(ThemeManager.class);
-    private static Theme currentTheme;
+    private static final ObjectProperty<Theme> themeProperty;
     private static final List<WeakReference<Scene>> activeScenes = new ArrayList<>();
-    private static final List<WeakReference<Button>> registeredToggleButtons = new ArrayList<>();
 
     static {
         String saved = prefs.get(PREF_KEY_THEME, Theme.DARK.name());
+        Theme initial;
         try {
-            currentTheme = Theme.valueOf(saved);
+            initial = Theme.valueOf(saved);
         } catch (Exception e) {
-            currentTheme = Theme.DARK;
+            initial = Theme.DARK;
         }
+        themeProperty = new SimpleObjectProperty<>(initial);
     }
 
     public static Theme getCurrentTheme() {
-        return currentTheme;
+        return themeProperty.get();
+    }
+
+    public static ReadOnlyObjectProperty<Theme> themeProperty() {
+        return themeProperty;
     }
 
     public static boolean isDarkMode() {
-        return currentTheme == Theme.DARK;
+        return getCurrentTheme() == Theme.DARK;
     }
 
     public static void toggleTheme() {
-        setTheme(currentTheme == Theme.DARK ? Theme.LIGHT : Theme.DARK);
+        setTheme(isDarkMode() ? Theme.LIGHT : Theme.DARK);
     }
 
     public static void setTheme(Theme theme) {
         if (theme == null) return;
-        currentTheme = theme;
+        themeProperty.set(theme);
         try {
             prefs.put(PREF_KEY_THEME, theme.name());
         } catch (Exception ignored) {
@@ -83,16 +91,6 @@ public class ThemeManager {
                     aplicarCssNaCena(scene);
                 } else {
                     itScenes.remove();
-                }
-            }
-
-            Iterator<WeakReference<Button>> itBtns = registeredToggleButtons.iterator();
-            while (itBtns.hasNext()) {
-                Button btn = itBtns.next().get();
-                if (btn != null) {
-                    atualizarTextoBotao(btn);
-                } else {
-                    itBtns.remove();
                 }
             }
         });
@@ -125,8 +123,8 @@ public class ThemeManager {
             if (darkUrl != null) scene.getStylesheets().remove(darkUrl);
             if (lightUrl != null) scene.getStylesheets().remove(lightUrl);
 
-            String targetUrl = ThemeManager.class.getResource(currentTheme.getCssPath()) != null
-                    ? ThemeManager.class.getResource(currentTheme.getCssPath()).toExternalForm() : null;
+            String targetUrl = ThemeManager.class.getResource(getCurrentTheme().getCssPath()) != null
+                    ? ThemeManager.class.getResource(getCurrentTheme().getCssPath()).toExternalForm() : null;
 
             if (targetUrl != null && !scene.getStylesheets().contains(targetUrl)) {
                 scene.getStylesheets().add(targetUrl);
@@ -139,14 +137,14 @@ public class ThemeManager {
     public static Button criarBotaoAlternarTema() {
         Button btn = new Button();
         btn.getStyleClass().add("btn-theme-toggle");
-        atualizarTextoBotao(btn);
+        atualizarTextoBotao(btn, getCurrentTheme());
+        themeProperty.addListener((obs, antigo, novo) -> atualizarTextoBotao(btn, novo));
         btn.setOnAction(e -> toggleTheme());
-        registeredToggleButtons.add(new WeakReference<>(btn));
         return btn;
     }
 
-    private static void atualizarTextoBotao(Button btn) {
-        if (currentTheme == Theme.DARK) {
+    private static void atualizarTextoBotao(Button btn, Theme theme) {
+        if (theme == Theme.DARK) {
             btn.setText("☀️ Claro");
             btn.setTooltip(new Tooltip("Mudar para Modo Claro"));
         } else {
