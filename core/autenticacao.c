@@ -47,11 +47,12 @@ static int salvar_arquivo_atomico(const char *nome_final, const void *dados, siz
         return 0;
     }
 
-    int fd = open(caminho_tmp, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    int fd = open(caminho_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd == -1)
     {
         return 0;
     }
+    fchmod(fd, 0600);
 
     FILE *f = fdopen(fd, binario ? "wb" : "w");
     if (f == NULL)
@@ -61,8 +62,14 @@ static int salvar_arquivo_atomico(const char *nome_final, const void *dados, siz
         return 0;
     }
 
+    int ok = 1;
     size_t escritos = fwrite(dados, 1, tamanho, f);
-    if (fflush(f) != 0 || fclose(f) != 0 || escritos != tamanho)
+    if (escritos != tamanho) ok = 0;
+    if (fflush(f) != 0) ok = 0;
+    if (fsync(fd) != 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+
+    if (!ok)
     {
         unlink(caminho_tmp);
         return 0;
@@ -72,6 +79,20 @@ static int salvar_arquivo_atomico(const char *nome_final, const void *dados, siz
     {
         unlink(caminho_tmp);
         return 0;
+    }
+
+    /* Sincronização do diretório pai */
+    const char *home = getenv("HOME");
+    if (home != NULL)
+    {
+        char pasta[1024];
+        snprintf(pasta, sizeof(pasta), "%s/%s", home, PASTA_CONFIG);
+        int dir_fd = open(pasta, O_RDONLY | O_DIRECTORY);
+        if (dir_fd != -1)
+        {
+            fsync(dir_fd);
+            close(dir_fd);
+        }
     }
 
     return 1;

@@ -5,13 +5,56 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <sys/time.h>
 #include <sodium.h>
 #include "arquivo.h"
 #include "autenticacao.h"
 
-#define PASTA_CONFIG ".gerenciador_senhas"
 #define NOME_BANCO "senhas.dat"
 #define NOME_BANCO_TMP "senhas.tmp"
+#define NOME_LOCK ".vault.lock"
+
+int cofre_adquirir_lock(void)
+{
+    char caminho_lock[1024];
+    if (!obter_caminho_dados(caminho_lock, sizeof(caminho_lock), NOME_LOCK))
+    {
+        return -1;
+    }
+
+    int fd = open(caminho_lock, O_RDWR | O_CREAT, 0600);
+    if (fd == -1)
+    {
+        return -1;
+    }
+
+    /* Tenta adquirir o lock exclusivo. Se estiver ocupado, aguarda até 5 segundos */
+    struct timeval inicio, agora;
+    gettimeofday(&inicio, NULL);
+
+    while (flock(fd, LOCK_EX | LOCK_NB) != 0)
+    {
+        gettimeofday(&agora, NULL);
+        if ((agora.tv_sec - inicio.tv_sec) >= 5)
+        {
+            close(fd);
+            return -1;
+        }
+        usleep(50000); /* 50ms */
+    }
+
+    return fd;
+}
+
+void cofre_liberar_lock(int lock_fd)
+{
+    if (lock_fd >= 0)
+    {
+        flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+    }
+}
 
 int obter_caminho_dados(char *destino, size_t tamanho, const char *nome_arquivo)
 {
@@ -24,7 +67,15 @@ int obter_caminho_dados(char *destino, size_t tamanho, const char *nome_arquivo)
     char pasta[1024];
     snprintf(pasta, sizeof(pasta), "%s/%s", home, PASTA_CONFIG);
 
-    mkdir(pasta, 0700);
+    if (mkdir(pasta, 0700) != 0)
+    {
+        /* Garante permissões caso o diretório já existisse com modo relaxado */
+        chmod(pasta, 0700);
+    }
+    else
+    {
+        chmod(pasta, 0700);
+    }
 
     snprintf(destino, tamanho, "%s/%s", pasta, nome_arquivo);
     return 1;
@@ -75,6 +126,11 @@ static int deserializar_banco(BancoDeDados *banco, const unsigned char *buffer, 
     uint32_t total_registros;
     memcpy(&total_registros, buffer, sizeof(uint32_t));
 
+    if (total_registros > MAX_REGISTROS_BANCO)
+    {
+        return 0;
+    }
+
     size_t tamanho_esperado = sizeof(uint32_t) + (total_registros * sizeof(Registro));
     if (tamanho_buffer != tamanho_esperado)
     {
@@ -90,7 +146,12 @@ static int deserializar_banco(BancoDeDados *banco, const unsigned char *buffer, 
         memcpy(&reg, cursor, sizeof(Registro));
         cursor += sizeof(Registro);
 
-        if (reg.id < 0)
+        /* Garantir terminação nula estrita nas strings para evitar out-of-bounds */
+        reg.servico[sizeof(reg.servico) - 1] = '\0';
+        reg.user[sizeof(reg.user) - 1] = '\0';
+        reg.senha[sizeof(reg.senha) - 1] = '\0';
+
+        if (reg.id < 0 || reg.id >= MAX_REGISTROS_BANCO)
         {
             continue;
         }
@@ -230,12 +291,13 @@ int salvar_banco(const BancoDeDados *banco)
     sodium_memzero(plano, tamanho_plano);
     free(plano);
 
-    int fd = open(caminho_tmp, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    int fd = open(caminho_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd == -1)
     {
         free(cifrado);
         return 0;
     }
+    fchmod(fd, 0600);
 
     FILE *arquivo = fdopen(fd, "wb");
     if (arquivo == NULL)
@@ -256,7 +318,7 @@ int salvar_banco(const BancoDeDados *banco)
 
     free(cifrado);
 
-    if (fflush(arquivo) != 0)
+    if (fflush(arquivo) != 0 || fsync(fd) != 0)
     {
         fclose(arquivo);
         remove(caminho_tmp);
@@ -273,6 +335,20 @@ int salvar_banco(const BancoDeDados *banco)
     {
         remove(caminho_tmp);
         return 0;
+    }
+
+    /* Sincronização do diretório pai para persistência em journal */
+    const char *home = getenv("HOME");
+    if (home != NULL)
+    {
+        char pasta[1024];
+        snprintf(pasta, sizeof(pasta), "%s/%s", home, PASTA_CONFIG);
+        int dir_fd = open(pasta, O_RDONLY | O_DIRECTORY);
+        if (dir_fd != -1)
+        {
+            fsync(dir_fd);
+            close(dir_fd);
+        }
     }
 
     return 1;
