@@ -13,7 +13,9 @@ import java.util.concurrent.TimeUnit;
 public class BackendService {
 
     private static final Object LOCK = new Object();
-    private static final int TIMEOUT_SEGUNDOS = 15;
+    private static final int TIMEOUT_PADRAO_SEGUNDOS = 15;
+    private static final int TIMEOUT_RAPIDO_SEGUNDOS = 10;
+    private static final int TIMEOUT_ROTACAO_SEGUNDOS = 30;
 
     private static String obterCaminhoBinario() {
         String local = System.getProperty("user.home") + "/.local/bin/gerenciador_senhas";
@@ -68,10 +70,15 @@ public class BackendService {
     }
 
     private static boolean executarComandoIpcSimples(String comando, String... linhasPayload) {
+        return executarComandoIpcSimplesComTimeout(comando, TIMEOUT_PADRAO_SEGUNDOS, linhasPayload);
+    }
+
+    private static boolean executarComandoIpcSimplesComTimeout(String comando, int timeoutSegundos, String... linhasPayload) {
         synchronized (LOCK) {
             Process p = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
                 p = pb.start();
 
                 String[] todasLinhas = new String[linhasPayload.length + 1];
@@ -83,7 +90,7 @@ public class BackendService {
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                     String resposta = reader.readLine();
-                    boolean terminado = p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                    boolean terminado = p.waitFor(timeoutSegundos, TimeUnit.SECONDS);
                     if (!terminado) {
                         p.destroyForcibly();
                         return false;
@@ -101,7 +108,7 @@ public class BackendService {
 
     public static boolean autenticar(String senhaMestra) {
         if (!verificarPicoConectado()) return false;
-        return executarComandoIpcSimples("AUTH", b64(senhaMestra));
+        return executarComandoIpcSimplesComTimeout("AUTH", TIMEOUT_RAPIDO_SEGUNDOS, b64(senhaMestra));
     }
 
     public static List<Credencial> carregarCredenciais(String senhaMestra) {
@@ -112,6 +119,7 @@ public class BackendService {
             Process p = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
                 p = pb.start();
 
                 enviarLinhasStdin(p, "LIST", b64(senhaMestra));
@@ -120,7 +128,7 @@ public class BackendService {
                         new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                     String header = reader.readLine();
                     if (header == null || !header.startsWith("OK")) {
-                        p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                        p.waitFor(TIMEOUT_RAPIDO_SEGUNDOS, TimeUnit.SECONDS);
                         return lista;
                     }
 
@@ -143,7 +151,7 @@ public class BackendService {
                     }
                 }
 
-                boolean terminado = p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                boolean terminado = p.waitFor(TIMEOUT_RAPIDO_SEGUNDOS, TimeUnit.SECONDS);
                 if (!terminado) {
                     p.destroyForcibly();
                 }
@@ -163,7 +171,7 @@ public class BackendService {
 
     public static boolean deletarCredencial(String senhaMestra, int id) {
         if (!verificarPicoConectado()) return false;
-        return executarComandoIpcSimples("DELETE", b64(senhaMestra), String.valueOf(id));
+        return executarComandoIpcSimplesComTimeout("DELETE", TIMEOUT_RAPIDO_SEGUNDOS, b64(senhaMestra), String.valueOf(id));
     }
 
     public static boolean editarCredencial(String senhaMestra, int id, String servico, String usuario, String senha) {
@@ -178,6 +186,7 @@ public class BackendService {
             Process p = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
                 p = pb.start();
 
                 enviarLinhasStdin(p, "AUDIT", b64(senhaMestra));
@@ -210,7 +219,7 @@ public class BackendService {
                     }
                 }
 
-                boolean terminado = p.waitFor(TIMEOUT_SEGUNDOS, TimeUnit.SECONDS);
+                boolean terminado = p.waitFor(TIMEOUT_PADRAO_SEGUNDOS, TimeUnit.SECONDS);
                 if (!terminado) {
                     p.destroyForcibly();
                 }
@@ -236,6 +245,6 @@ public class BackendService {
 
     public static boolean alterarSenhaMestra(String senhaAtual, String novaSenha) {
         if (!verificarPicoConectado()) return false;
-        return executarComandoIpcSimples("CHANGE_MASTER", b64(senhaAtual), b64(novaSenha));
+        return executarComandoIpcSimplesComTimeout("CHANGE_MASTER", TIMEOUT_ROTACAO_SEGUNDOS, b64(senhaAtual), b64(novaSenha));
     }
 }
