@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+#define MAX_REGISTROS_BANCO 10000
+
 typedef struct
 {
     char servico[50];

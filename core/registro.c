@@ -25,6 +25,11 @@ void banco_liberar(BancoDeDados *banco)
 
 int banco_garantir_capacidade(BancoDeDados *banco, size_t capacidade_minima)
 {
+    if (capacidade_minima > MAX_REGISTROS_BANCO)
+    {
+        return 0;
+    }
+
     if (banco->capacidade >= capacidade_minima)
     {
         return 1;
@@ -35,16 +40,26 @@ int banco_garantir_capacidade(BancoDeDados *banco, size_t capacidade_minima)
     {
         nova_capacidade *= 2;
     }
+    if (nova_capacidade > MAX_REGISTROS_BANCO)
+    {
+        nova_capacidade = MAX_REGISTROS_BANCO;
+    }
 
-    Registro *novos_itens = realloc(banco->itens, sizeof(Registro) * nova_capacidade);
+    Registro *novos_itens = calloc(nova_capacidade, sizeof(Registro));
     if (novos_itens == NULL)
     {
         return 0;
     }
 
+    if (banco->itens != NULL)
+    {
+        memcpy(novos_itens, banco->itens, sizeof(Registro) * banco->tamanho);
+        sodium_memzero(banco->itens, sizeof(Registro) * banco->capacidade);
+        free(banco->itens);
+    }
+
     for (size_t i = banco->capacidade; i < nova_capacidade; i++)
     {
-        memset(&novos_itens[i], 0, sizeof(Registro));
         novos_itens[i].ativo = 0;
         novos_itens[i].id = (int)i;
     }
