@@ -18,9 +18,14 @@ O repositório é organizado de forma modular:
 │   ├── pom.xml            # Configuração Maven e geração de Fat JAR
 │   ├── build_and_install.sh # Script de instalação legado ajustado
 │   └── src/               # Código-fonte JavaFX, controladores e temas CSS
+├── firmware/              # Firmware MicroPython para Raspberry Pi Pico W
+│   └── pico-w/            # Implementação do token físico de hardware V1
 ├── docs/                  # Documentação técnica consolidada
 │   ├── arquitetura.md     # Desenho de arquitetura e modelo criptográfico
-│   └── integracao.md      # Especificação IPC e auditoria de segurança
+│   ├── hardware-v2-architecture.md # Arquitetura futura do HSM V2
+│   ├── transactional-rotation-spec.md # Especificação do WAL transacional
+│   └── security-audit.md  # Relatório completo de auditoria e correções
+├── tests/                 # Suítes de testes automatizados e injeção de falhas
 ├── scripts/               # Automação unificada do ecossistema
 │   ├── build.sh           # Compilação completa (C + JavaFX)
 │   ├── install.sh         # Instalação limpa em ~/.local (sem sudo)
@@ -38,6 +43,15 @@ O repositório é organizado de forma modular:
 - **Criptografia em Repouso:** Utiliza `crypto_secretbox_easy` (XSalsa20-Poly1305) com verificação de integridade e escrita atômica via `rename()` em `~/.gerenciador_senhas/`.
 - **Comunicação Segura (IPC):** A interface JavaFX comunica-se com o executável em C através de subprocessos (`ProcessBuilder`), injetando a senha mestra de forma segura diretamente no `stdin`.
 - **Temas Dinâmicos:** Interface moderna com suporte em tempo real a Modo Escuro (*Catppuccin Mocha*) e Modo Claro (*Catppuccin Latte*).
+
+---
+
+## 🔑 Token de Hardware (Raspberry Pi Pico W)
+
+O sistema integra o Raspberry Pi Pico W executando MicroPython como fator físico de segurança obrigatório:
+- **Código do Firmware:** Localizado em [`firmware/pico-w/main.py`](firmware/pico-w/main.py).
+- **Configuração Individual:** Chave provisionada individualmente via `device_config.py` (não versionada).
+- **Instruções Detalhadas:** Consulte o guia em [`firmware/pico-w/README.md`](firmware/pico-w/README.md) para gravação do MicroPython, geração de segredos e comandos `mpremote`.
 
 ---
 

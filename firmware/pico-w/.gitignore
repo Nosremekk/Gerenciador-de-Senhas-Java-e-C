@@ -1,0 +1,9 @@
+# Segredo individual do dispositivo físico (NUNCA VERSIONAR)
+device_config.py
+
+# Bytecode e cache Python / MicroPython
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
