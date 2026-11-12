@@ -15,6 +15,8 @@ gerenciador_senhas
 core/gerenciador_senhas
 tests/test_crypto_v2
 test_crypto_v2
+tests/test_hardware_v2_c
+test_hardware_v2_c
 desktop/target/
 target/
 dependency-reduced-pom.xml
@@ -46,6 +48,10 @@ salt.bin
 # ==============================================================================
 device_config.py
 firmware/pico-w/device_config.py
+config.py
+firmware/pico-w/v2/config.py
+__pycache__/
+*.pyc
 
 # ==============================================================================
 # Logs e arquivos temporarios do sistema

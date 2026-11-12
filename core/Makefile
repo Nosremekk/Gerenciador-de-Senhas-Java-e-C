@@ -7,8 +7,10 @@ TARGET = gerenciador_senhas
 TEST_TARGET = ../tests/test_crypto_v2
 
 CRYPTO_V2_OBJS = crypto_v2/hkdf.o crypto_v2/recovery_key.o crypto_v2/key_wrapping.o crypto_v2/vault_v2.o
+HARDWARE_V2_OBJS = hardware_v2/protocol_v2.o hardware_v2/serial_transport_v2.o hardware_v2/hardware_v2.o
+TEST_HW_TARGET = ../tests/test_hardware_v2_c
 
-.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2
+.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize
 
 all: $(TARGET)
 
@@ -54,20 +56,32 @@ uninstall:
 	rm -f $(PREFIX)/$(TARGET)
 
 clean:
-	rm -f *.o crypto_v2/*.o $(TARGET) $(TEST_TARGET)
+	rm -f *.o crypto_v2/*.o hardware_v2/*.o $(TARGET) $(TEST_TARGET) $(TEST_HW_TARGET)
 
 clean_v2:
-	rm -f crypto_v2/*.o $(TEST_TARGET)
+	rm -f crypto_v2/*.o hardware_v2/*.o $(TEST_TARGET) $(TEST_HW_TARGET)
 
 crypto_v2/%.o: crypto_v2/%.c
 	@mkdir -p crypto_v2
 	$(CC) $(CFLAGS) -c $< -o $@
 
-test_v2: $(CRYPTO_V2_OBJS)
+hardware_v2/%.o: hardware_v2/%.c
+	@mkdir -p hardware_v2
+	$(CC) $(CFLAGS) -c $< -o $@
+
+test_v2: clean_v2 $(CRYPTO_V2_OBJS)
 	$(CC) $(CFLAGS) ../tests/test_crypto_v2.c $(CRYPTO_V2_OBJS) -o $(TEST_TARGET) $(LDFLAGS) $(LIBS)
 	$(TEST_TARGET)
 
 test_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
 test_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
-test_v2_sanitize: clean_v2 test_v2
+test_v2_sanitize: test_v2
+
+test_hw_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS)
+	$(CC) $(CFLAGS) ../tests/test_hardware_v2_c.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) -o $(TEST_HW_TARGET) $(LDFLAGS) $(LIBS)
+	$(TEST_HW_TARGET)
+
+test_hw_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
+test_hw_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
+test_hw_v2_sanitize: test_hw_v2
 
