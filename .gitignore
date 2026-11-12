@@ -13,6 +13,8 @@
 gerenciador
 gerenciador_senhas
 core/gerenciador_senhas
+tests/test_crypto_v2
+test_crypto_v2
 desktop/target/
 target/
 dependency-reduced-pom.xml

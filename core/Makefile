@@ -4,8 +4,11 @@ LDFLAGS = -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 LIBS = $(shell pkg-config --libs libsodium)
 PREFIX ?= $(HOME)/.local/bin
 TARGET = gerenciador_senhas
+TEST_TARGET = ../tests/test_crypto_v2
 
-.PHONY: all install uninstall clean sanitize
+CRYPTO_V2_OBJS = crypto_v2/hkdf.o crypto_v2/recovery_key.o crypto_v2/key_wrapping.o crypto_v2/vault_v2.o
+
+.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2
 
 all: $(TARGET)
 
@@ -51,4 +54,20 @@ uninstall:
 	rm -f $(PREFIX)/$(TARGET)
 
 clean:
-	rm -f *.o $(TARGET)
+	rm -f *.o crypto_v2/*.o $(TARGET) $(TEST_TARGET)
+
+clean_v2:
+	rm -f crypto_v2/*.o $(TEST_TARGET)
+
+crypto_v2/%.o: crypto_v2/%.c
+	@mkdir -p crypto_v2
+	$(CC) $(CFLAGS) -c $< -o $@
+
+test_v2: $(CRYPTO_V2_OBJS)
+	$(CC) $(CFLAGS) ../tests/test_crypto_v2.c $(CRYPTO_V2_OBJS) -o $(TEST_TARGET) $(LDFLAGS) $(LIBS)
+	$(TEST_TARGET)
+
+test_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
+test_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
+test_v2_sanitize: clean_v2 test_v2
+
