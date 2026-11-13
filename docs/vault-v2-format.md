@@ -83,17 +83,17 @@ Para prevenir ataques de reposicionamento de slots ou transplante de slots entre
 - **Finalidade Criptográfica (Slot Type):** 2 bytes (uint16_le: 0x0001 = Primary Password, 0x0002 = Emergency Recovery).
 
 #### Desbloqueio via Slot 0 (Senha Mestra + Hardware Token):
-1. O host calcula $K_{pwd} = \text{Argon2id}(\text{Senha Mestra}, Slot\_Salt, Ops, Mem)$.
-2. O Pico W gera $K_{hw} = \text{HKDF}(K_{device}, Slot\_Salt)$.
-3. A chave de desencapsulamento é calculada:
-   $$K_{slot0} = \text{HKDF-SHA256}(K_{pwd} \oplus K_{hw}, \text{"COFRE_V2_SLOT0_UNWRAP"}, 32)$$
-4. O software decifra a DEK armazenada no Slot 0 usando $K_{slot0}$. Se o MAC conferir, a DEK é recuperada em memória.
+1. O host calcula $K_{pwd} = \text{Argon2id}(\text{Senha Mestra}, Master\_Salt, Ops, Mem)$ utilizando o `master_salt` (32 bytes) e os parâmetros globais de KDF persistidos no cabeçalho do cofre.
+2. O Pico W gera $K_{hw} = \text{HKDF-SHA256}(Master\_Salt, K_{kdf}, UUID_{vault} \parallel \text{"password-manager/v2/hardware-factor"}, 32)$.
+3. A chave de desencapsulamento (KEK0) é calculada:
+   $$K_{slot0} = \text{HKDF-SHA256}(K_{pwd} \oplus K_{hw}, Slot\_Salt, \text{"password-manager/v2/key-wrapping"}, 32)$$
+4. O software decifra a DEK armazenada no Slot 0 usando $K_{slot0}$ e valida a integridade via AAD do Slot 0 (XChaCha20-Poly1305). Se o MAC conferir, a DEK é recuperada em memória.
 
 #### Desbloqueio via Slot 1 (Emergency Recovery Key):
-1. O usuário digita a Recovery Key de 24 palavras (256 bits de entropia).
-2. O host calcula:
-   $$K_{slot1} = \text{HKDF-SHA256}(K_{recovery}, Slot\_Salt, \text{"COFRE_V2_SLOT1_UNWRAP"}, 32)$$
-3. O software decifra a DEK armazenada no Slot 1 usando $K_{slot1}$. Se o MAC conferir, a DEK é recuperada em memória sem necessidade do Pico W.
+1. O usuário digita a Recovery Key de 24 palavras (256 bits de pura entropia BIP-39).
+2. O host calcula a chave de desencapsulamento (KEK1):
+   $$K_{slot1} = \text{HKDF-SHA256}(Entropy_{256}, Slot\_Salt, \text{"password-manager/v2/recovery"}, 32)$$
+3. O software decifra a DEK armazenada no Slot 1 usando $K_{slot1}$ e valida a integridade via AAD do Slot 1 (XChaCha20-Poly1305). Se o MAC conferir, a DEK é recuperada em memória sem necessidade do Pico W.
 
 ---
 

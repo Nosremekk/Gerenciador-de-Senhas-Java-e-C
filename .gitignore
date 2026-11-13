@@ -17,6 +17,10 @@ tests/test_crypto_v2
 test_crypto_v2
 tests/test_hardware_v2_c
 test_hardware_v2_c
+tests/test_recovery_v2
+test_recovery_v2
+tests/helper_crash_reprovision
+helper_crash_reprovision
 desktop/target/
 target/
 dependency-reduced-pom.xml

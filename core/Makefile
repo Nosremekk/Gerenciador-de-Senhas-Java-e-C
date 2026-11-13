@@ -8,9 +8,12 @@ TEST_TARGET = ../tests/test_crypto_v2
 
 CRYPTO_V2_OBJS = crypto_v2/hkdf.o crypto_v2/recovery_key.o crypto_v2/key_wrapping.o crypto_v2/vault_v2.o
 HARDWARE_V2_OBJS = hardware_v2/protocol_v2.o hardware_v2/serial_transport_v2.o hardware_v2/hardware_v2.o
+RECOVERY_V2_OBJS = recovery_v2/recovery.o recovery_v2/recovery_session.o recovery_v2/reprovision.o
 TEST_HW_TARGET = ../tests/test_hardware_v2_c
+TEST_RECOVERY_TARGET = ../tests/test_recovery_v2
+CRASH_HELPER_TARGET = ../tests/helper_crash_reprovision
 
-.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize
+.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize test_recovery_v2 test_recovery_v2_sanitize crash_helper
 
 all: $(TARGET)
 
@@ -56,10 +59,10 @@ uninstall:
 	rm -f $(PREFIX)/$(TARGET)
 
 clean:
-	rm -f *.o crypto_v2/*.o hardware_v2/*.o $(TARGET) $(TEST_TARGET) $(TEST_HW_TARGET)
+	rm -f *.o crypto_v2/*.o hardware_v2/*.o recovery_v2/*.o $(TARGET) $(TEST_TARGET) $(TEST_HW_TARGET) $(TEST_RECOVERY_TARGET) $(CRASH_HELPER_TARGET)
 
 clean_v2:
-	rm -f crypto_v2/*.o hardware_v2/*.o $(TEST_TARGET) $(TEST_HW_TARGET)
+	rm -f crypto_v2/*.o hardware_v2/*.o recovery_v2/*.o $(TEST_TARGET) $(TEST_HW_TARGET) $(TEST_RECOVERY_TARGET) $(CRASH_HELPER_TARGET)
 
 crypto_v2/%.o: crypto_v2/%.c
 	@mkdir -p crypto_v2
@@ -67,6 +70,10 @@ crypto_v2/%.o: crypto_v2/%.c
 
 hardware_v2/%.o: hardware_v2/%.c
 	@mkdir -p hardware_v2
+	$(CC) $(CFLAGS) -c $< -o $@
+
+recovery_v2/%.o: recovery_v2/%.c
+	@mkdir -p recovery_v2
 	$(CC) $(CFLAGS) -c $< -o $@
 
 test_v2: clean_v2 $(CRYPTO_V2_OBJS)
@@ -84,4 +91,15 @@ test_hw_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS)
 test_hw_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
 test_hw_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
 test_hw_v2_sanitize: test_hw_v2
+
+test_recovery_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS)
+	$(CC) $(CFLAGS) ../tests/test_recovery_v2.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(TEST_RECOVERY_TARGET) $(LDFLAGS) $(LIBS)
+	$(TEST_RECOVERY_TARGET)
+
+test_recovery_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
+test_recovery_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
+test_recovery_v2_sanitize: test_recovery_v2
+
+crash_helper: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS)
+	$(CC) $(CFLAGS) ../tests/helper_crash_reprovision.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(CRASH_HELPER_TARGET) $(LDFLAGS) $(LIBS)
 
