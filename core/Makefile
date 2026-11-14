@@ -18,19 +18,28 @@ CRASH_HELPER_TARGET = ../tests/helper_crash_reprovision
 TEST_MIGRATION_TARGET = ../tests/test_migration_v2
 CRASH_MIGRATION_HELPER = ../tests/helper_crash_migration
 
-.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize test_recovery_v2 test_recovery_v2_sanitize crash_helper test_migration_v2 test_migration_v2_sanitize crash_migration_helper
+V2_SERVICE_OBJS = vault_service_v2.o ipc_v2.o
+ALL_MAIN_OBJS = main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o transacao.o $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(HARDWARE_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) $(V2_SERVICE_OBJS)
+
+.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize test_recovery_v2 test_recovery_v2_sanitize crash_helper test_migration_v2 test_migration_v2_sanitize crash_migration_helper test_ipc_v2 test_ipc_v2_sanitize
 
 all: $(TARGET)
 
-$(TARGET): main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o transacao.o
-	$(CC) $(CFLAGS) main.o registro.o arquivo.o autenticacao.o operacoes.o util.o auditoria.o hardware.o transacao.o -o $(TARGET) $(LDFLAGS) $(LIBS)
+$(TARGET): $(ALL_MAIN_OBJS)
+	$(CC) $(CFLAGS) $(ALL_MAIN_OBJS) -o $(TARGET) $(LDFLAGS) $(LIBS)
 
 sanitize: CFLAGS += -fsanitize=address,undefined -g
 sanitize: LDFLAGS += -fsanitize=address,undefined
 sanitize: clean all
 
-main.o: main.c registro.h arquivo.h autenticacao.h operacoes.h auditoria.h transacao.h
+main.o: main.c registro.h arquivo.h autenticacao.h operacoes.h auditoria.h transacao.h ipc_v2.h
 	$(CC) $(CFLAGS) -c main.c
+
+vault_service_v2.o: vault_service_v2.c vault_service_v2.h registro.h arquivo.h auditoria.h crypto_v2/hkdf.h crypto_v2/key_wrapping.h crypto_v2/record_payload_v2.h crypto_v2/vault_v2.h hardware_v2/hardware_v2.h recovery_v2/recovery.h recovery_v2/recovery_session.h recovery_v2/reprovision.h migration_v2/migration.h
+	$(CC) $(CFLAGS) -c vault_service_v2.c
+
+ipc_v2.o: ipc_v2.c ipc_v2.h vault_service_v2.h registro.h arquivo.h autenticacao.h auditoria.h transacao.h
+	$(CC) $(CFLAGS) -c ipc_v2.c
 
 registro.o: registro.c registro.h
 	$(CC) $(CFLAGS) -c registro.c
@@ -122,4 +131,12 @@ test_migration_v2_sanitize: test_migration_v2
 
 crash_migration_helper: clean_v2 $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS)
 	$(CC) $(CFLAGS) ../tests/helper_crash_migration.c $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) -o $(CRASH_MIGRATION_HELPER) $(LDFLAGS) $(LIBS)
+
+test_ipc_v2: $(TARGET)
+	python3 ../tests/test_ipc_v2.py
+
+test_ipc_v2_sanitize:
+	$(MAKE) clean
+	$(MAKE) CFLAGS="$(CFLAGS) -fsanitize=address,undefined -g" LDFLAGS="$(LDFLAGS) -fsanitize=address,undefined" all
+	python3 ../tests/test_ipc_v2.py
 
