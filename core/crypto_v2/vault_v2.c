@@ -407,14 +407,26 @@ int vault_v2_deserialize(const uint8_t *buf,
     vault_out->modification_epoch = read_uint64_le(buf + offset);
     offset += 8;
 
-    vault_out->kdf_algorithm = read_uint16_le(buf + offset);
+    uint16_t kdf_algo = read_uint16_le(buf + offset);
     offset += 2;
+    if (kdf_algo != 0x0001) {
+        return -1; /* Algoritmo desconhecido ou incompatível */
+    }
+    vault_out->kdf_algorithm = kdf_algo;
 
-    vault_out->kdf_opslimit = read_uint32_le(buf + offset);
+    uint32_t opslimit = read_uint32_le(buf + offset);
     offset += 4;
+    if (opslimit < crypto_pwhash_OPSLIMIT_MIN || opslimit > crypto_pwhash_OPSLIMIT_SENSITIVE) {
+        return -1; /* OpsLimit fora dos parâmetros defensivos */
+    }
+    vault_out->kdf_opslimit = opslimit;
 
-    vault_out->kdf_memlimit = read_uint64_le(buf + offset);
+    uint64_t memlimit = read_uint64_le(buf + offset);
     offset += 8;
+    if (memlimit < crypto_pwhash_MEMLIMIT_MIN || memlimit > 536870912ULL /* 512 MiB */) {
+        return -1; /* MemLimit fora dos parâmetros defensivos */
+    }
+    vault_out->kdf_memlimit = memlimit;
 
     memcpy(vault_out->master_salt, buf + offset, VAULT_V2_MASTER_SALT_BYTES);
     offset += VAULT_V2_MASTER_SALT_BYTES;
@@ -460,8 +472,8 @@ int vault_v2_deserialize(const uint8_t *buf,
     uint64_t payload_len = read_uint64_le(buf + offset);
     offset += 8;
 
-    if (payload_len > buf_len - offset) {
-        return -1; /* Truncado ou tamanho incompatível */
+    if (payload_len > 268435456ULL || payload_len > SIZE_MAX || payload_len > buf_len - offset) {
+        return -1; /* Truncado, overflow ou tamanho incompatível */
     }
 
     vault_out->payload_len = payload_len;

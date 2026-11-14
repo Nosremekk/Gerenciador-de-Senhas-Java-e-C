@@ -19,48 +19,36 @@ No formato legado (V1), o cofre é composto por três arquivos físicos separado
 
 O formato V2 introduz um contêiner unificado e autocontido com suporte a **Slots de Encapsulamento de Chave (Key Wrapping Slots)** e autenticação de metadados via **Authenticated Associated Data (AAD)**.
 
+### 2.1. Tabela Canônica do Layout Binário V2
+
 ```text
-+-----------------------------------------------------------------------+
-|                       CABEÇALHO V2 (Unencrypted, AAD)                 |
-+-----------------------------------------------------------------------+
-| Magic: "VAULTV02" (8 bytes)                                           |
-| Format Version: 0x00000002 (4 bytes uint32_le)                        |
-| Vault UUID: UUIDv4 (16 bytes)                                         |
-| Creation Epoch: Timestamp de criação (8 bytes uint64_le)               |
-| Modification Epoch: Timestamp de modificação (8 bytes uint64_le)       |
-+-----------------------------------------------------------------------+
-|                    PARÂMETROS DE KDF (Argon2id)                       |
-+-----------------------------------------------------------------------+
-| KDF Algorithm: 0x0001 = Argon2id (2 bytes uint16_le)                  |
-| KDF OpsLimit: Iterações / Custo de CPU (4 bytes uint32_le)            |
-| KDF MemLimit: Memória em bytes (8 bytes uint64_le, default 64MB)      |
-| Master Salt: Salt criptográfico de 32 bytes (32 bytes)                |
-+-----------------------------------------------------------------------+
-|                 SLOTS DE ENCAPSULAMENTO DE CHAVE (DEK)                |
-+-----------------------------------------------------------------------+
-| Active Slots Count: uint16_le (ex.: 2)                                |
-|                                                                       |
-| [SLOT 0: Senha Mestra + Hardware Token V2]                            |
-|   Slot Type: 0x0001 (PRIMARY_2FA)                                     |
-|   Slot Status: 0x01 (ACTIVE)                                          |
-|   Slot Salt: 32 bytes                                                 |
-|   Wrapped DEK Nonce: 24 bytes                                         |
-|   Wrapped DEK Ciphertext + Poly1305 MAC: 48 bytes (32B DEK + 16B MAC) |
-|                                                                       |
-| [SLOT 1: Emergency Recovery Key (ERK)]                                |
-|   Slot Type: 0x0002 (EMERGENCY_RECOVERY)                              |
-|   Slot Status: 0x01 (ACTIVE)                                          |
-|   Slot Salt: 32 bytes                                                 |
-|   Wrapped DEK Nonce: 24 bytes                                         |
-|   Wrapped DEK Ciphertext + Poly1305 MAC: 48 bytes (32B DEK + 16B MAC) |
-+-----------------------------------------------------------------------+
-|                    PAYLOAD CIFRADO DO BANCO DE DADOS                  |
-+-----------------------------------------------------------------------+
-| Payload Nonce: 24 bytes (XChaCha20 / XSalsa20)                        |
-| Payload Ciphertext Length: 8 bytes uint64_le                          |
-| Payload Ciphertext: Registros serializados cifrados com a DEK         |
-| Payload Poly1305 MAC: 16 bytes autenticando (Cabeçalho como AAD)      |
-+-----------------------------------------------------------------------+
++--------------------------------------------------------------------------------------------------+
+| Offset Inicial | Offset Final | Tamanho | Tipo / Endianness | Campo            | Descrição       |
++--------------------------------------------------------------------------------------------------+
+| 0              | 7            | 8 B     | ASCII             | magic            | "VAULTV02"      |
+| 8              | 11           | 4 B     | uint32_le         | version          | 0x00000002      |
+| 12             | 27           | 16 B    | Raw Bytes         | uuid             | UUIDv4 do Cofre |
+| 28             | 35           | 8 B     | uint64_le         | creation_epoch   | Unix timestamp  |
+| 36             | 43           | 8 B     | uint64_le         | mod_epoch        | Unix timestamp  |
+| 44             | 45           | 2 B     | uint16_le         | kdf_algorithm    | 0x0001=Argon2id |
+| 46             | 49           | 4 B     | uint32_le         | kdf_opslimit     | OpsLimit KDF    |
+| 50             | 57           | 8 B     | uint64_le         | kdf_memlimit     | MemLimit KDF    |
+| 58             | 89           | 32 B    | Raw Bytes         | master_salt      | Salt Argon2id/HW|
+| 90             | 91           | 2 B     | uint16_le         | slots_count      | 0 a 8 slots     |
++--------------------------------------------------------------------------------------------------+
+| SLOTS SEQUENCIAIS (Cada slot possui 109 bytes; offsets: 92 + i * 109):                           |
+|   +0..+1       | 2 B          | uint16_le         | slot_id          | Índice do Slot  |
+|   +2..+3       | 2 B          | uint16_le         | slot_type        | 0x0001 / 0x0002 |
+|   +4           | 1 B          | uint8_t           | slot_status      | 0x01 = Ativo    |
+|   +5..+36      | 32 B         | Raw Bytes         | slot_salt        | Salt HKDF Slot  |
+|   +37..+60     | 24 B         | Raw Bytes         | nonce            | Nonce Wrapping  |
+|   +61..+108    | 48 B         | Ciphertext + MAC  | wrapped_dek      | DEK cifrada+Tag |
++--------------------------------------------------------------------------------------------------+
+| PAYLOAD DE DADOS (Inicia em O_pay = 92 + slots_count * 109):                                     |
+|   O_pay..+23   | 24 B         | Raw Bytes         | payload_nonce    | Nonce XChaCha20 |
+|   +24..+31     | 8 B          | uint64_le         | payload_len      | Tam. Cipher+Tag |
+|   +32..fim     | payload_len  | Ciphertext + MAC  | payload_data     | Registros + MAC |
++--------------------------------------------------------------------------------------------------+
 ```
 
 ---
@@ -133,6 +121,8 @@ Em um sistema de arquivos puramente local (sem Trusted Platform Module - TPM, se
 - **Modo Standalone / Recovery Key:** Quando desbloqueado exclusivamente via Recovery Key (sem hardware), a proteção contra replay de arquivo completo depende das permissões do sistema operacional e da integridade física do host.
 
 
+## 7. Propriedades Operacionais do Formato V2
+
 1. **Atomicidade de Arquivo Único:** Ao atualizar credenciais ou rotacionar senhas, um único arquivo temporário `vault.tmp` é gravado, sincronizado com `fsync()` e renomeado atomicamente com `rename()`. A eliminação do particionamento em 3 arquivos reduz a complexidade do motor de concorrência.
-2. **Autenticação Integral (AAD):** O MAC Poly1305 cobre não apenas os registros, mas todo o cabeçalho de metadados como AAD. Qualquer tentativa de adulterar parâmetros de KDF para forçar enfraquecimento (ataque de redução de iterações) invalida o MAC e bloqueia a abertura.
+2. **Autenticação Imutável (AAD) e Blindagem de KDF:** O MAC Poly1305 do payload cobre os registros cifrados e vincula como AAD os metadados imutáveis (36 bytes: magic, version, uuid, creation_epoch). Os parâmetros de KDF (`master_salt`, `kdf_algorithm`, `kdf_opslimit`, `kdf_memlimit`) são autenticados indiretamente durante o desbloqueio do Slot 0 (qualquer alteração altera KEK0 e invalida a abertura via MAC do slot). O Slot 1 (Recovery Key) permanece independente e utilizável mesmo sob corrupção dos metadados de KDF.
 3. **Rotação Eficiente de Credenciais:** Alterar a senha mestra exige re-encriptar apenas os 48 bytes do Slot 0 no cabeçalho. O payload de registros (que pode ter milhares de credenciais) não precisa ser re-encriptado se a DEK for mantida, permitindo rotação instantânea e segura.

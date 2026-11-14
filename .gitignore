@@ -21,6 +21,10 @@ tests/test_recovery_v2
 test_recovery_v2
 tests/helper_crash_reprovision
 helper_crash_reprovision
+tests/test_migration_v2
+test_migration_v2
+tests/helper_crash_migration
+helper_crash_migration
 desktop/target/
 target/
 dependency-reduced-pom.xml

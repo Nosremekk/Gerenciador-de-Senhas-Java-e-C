@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE $(shell pkg-config --cflags libsodium)
+CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -I. -Icrypto_v2 -Ihardware_v2 -Irecovery_v2 -Imigration_v2 $(shell pkg-config --cflags libsodium)
 LDFLAGS = -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 LIBS = $(shell pkg-config --libs libsodium)
 PREFIX ?= $(HOME)/.local/bin
@@ -7,13 +7,18 @@ TARGET = gerenciador_senhas
 TEST_TARGET = ../tests/test_crypto_v2
 
 CRYPTO_V2_OBJS = crypto_v2/hkdf.o crypto_v2/recovery_key.o crypto_v2/key_wrapping.o crypto_v2/vault_v2.o
+RECORD_V2_OBJS = crypto_v2/record_payload_v2.o
 HARDWARE_V2_OBJS = hardware_v2/protocol_v2.o hardware_v2/serial_transport_v2.o hardware_v2/hardware_v2.o
 RECOVERY_V2_OBJS = recovery_v2/recovery.o recovery_v2/recovery_session.o recovery_v2/reprovision.o
+MIGRATION_V2_OBJS = migration_v2/migration_journal.o migration_v2/migration.o
+V1_SUPPORT_OBJS = registro.o hardware.o util.o
 TEST_HW_TARGET = ../tests/test_hardware_v2_c
 TEST_RECOVERY_TARGET = ../tests/test_recovery_v2
 CRASH_HELPER_TARGET = ../tests/helper_crash_reprovision
+TEST_MIGRATION_TARGET = ../tests/test_migration_v2
+CRASH_MIGRATION_HELPER = ../tests/helper_crash_migration
 
-.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize test_recovery_v2 test_recovery_v2_sanitize crash_helper
+.PHONY: all install uninstall clean sanitize test_v2 test_v2_sanitize clean_v2 test_hw_v2 test_hw_v2_sanitize test_recovery_v2 test_recovery_v2_sanitize crash_helper test_migration_v2 test_migration_v2_sanitize crash_migration_helper
 
 all: $(TARGET)
 
@@ -59,10 +64,10 @@ uninstall:
 	rm -f $(PREFIX)/$(TARGET)
 
 clean:
-	rm -f *.o crypto_v2/*.o hardware_v2/*.o recovery_v2/*.o $(TARGET) $(TEST_TARGET) $(TEST_HW_TARGET) $(TEST_RECOVERY_TARGET) $(CRASH_HELPER_TARGET)
+	rm -f *.o crypto_v2/*.o hardware_v2/*.o recovery_v2/*.o migration_v2/*.o $(TARGET) $(TEST_TARGET) $(TEST_HW_TARGET) $(TEST_RECOVERY_TARGET) $(CRASH_HELPER_TARGET) $(TEST_MIGRATION_TARGET) $(CRASH_MIGRATION_HELPER)
 
 clean_v2:
-	rm -f crypto_v2/*.o hardware_v2/*.o recovery_v2/*.o $(TEST_TARGET) $(TEST_HW_TARGET) $(TEST_RECOVERY_TARGET) $(CRASH_HELPER_TARGET)
+	rm -f *.o crypto_v2/*.o hardware_v2/*.o recovery_v2/*.o migration_v2/*.o $(TEST_TARGET) $(TEST_HW_TARGET) $(TEST_RECOVERY_TARGET) $(CRASH_HELPER_TARGET) $(TEST_MIGRATION_TARGET) $(CRASH_MIGRATION_HELPER)
 
 crypto_v2/%.o: crypto_v2/%.c
 	@mkdir -p crypto_v2
@@ -74,6 +79,10 @@ hardware_v2/%.o: hardware_v2/%.c
 
 recovery_v2/%.o: recovery_v2/%.c
 	@mkdir -p recovery_v2
+	$(CC) $(CFLAGS) -c $< -o $@
+
+migration_v2/%.o: migration_v2/%.c
+	@mkdir -p migration_v2
 	$(CC) $(CFLAGS) -c $< -o $@
 
 test_v2: clean_v2 $(CRYPTO_V2_OBJS)
@@ -102,4 +111,15 @@ test_recovery_v2_sanitize: test_recovery_v2
 
 crash_helper: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS)
 	$(CC) $(CFLAGS) ../tests/helper_crash_reprovision.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(CRASH_HELPER_TARGET) $(LDFLAGS) $(LIBS)
+
+test_migration_v2: clean_v2 $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS)
+	$(CC) $(CFLAGS) ../tests/test_migration_v2.c $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) -o $(TEST_MIGRATION_TARGET) $(LDFLAGS) $(LIBS)
+	$(TEST_MIGRATION_TARGET)
+
+test_migration_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
+test_migration_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
+test_migration_v2_sanitize: test_migration_v2
+
+crash_migration_helper: clean_v2 $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS)
+	$(CC) $(CFLAGS) ../tests/helper_crash_migration.c $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) -o $(CRASH_MIGRATION_HELPER) $(LDFLAGS) $(LIBS)
 
