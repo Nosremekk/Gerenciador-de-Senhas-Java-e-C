@@ -2,6 +2,9 @@ package com.cofre.service;
 
 import com.cofre.model.Credencial;
 import com.cofre.model.ResultadoAuditoria;
+import com.cofre.service.v2.HardwareProbeResult;
+import com.cofre.service.v2.VaultStatus;
+import com.cofre.service.v2.VaultV2Exception;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -17,7 +20,7 @@ public class BackendService {
     private static final int TIMEOUT_RAPIDO_SEGUNDOS = 10;
     private static final int TIMEOUT_ROTACAO_SEGUNDOS = 30;
 
-    private static String obterCaminhoBinario() {
+    public static String obterCaminhoBinario() {
         String local = System.getProperty("user.home") + "/.local/bin/gerenciador_senhas";
         if (new File(local).canExecute()) {
             return local;
@@ -246,5 +249,94 @@ public class BackendService {
     public static boolean alterarSenhaMestra(String senhaAtual, String novaSenha) {
         if (!verificarPicoConectado()) return false;
         return executarComandoIpcSimplesComTimeout("CHANGE_MASTER", TIMEOUT_ROTACAO_SEGUNDOS, b64(senhaAtual), b64(novaSenha));
+    }
+
+    /**
+     * Sonda o hardware via protocolo {@code --ipc-v2} ({@code PROBE_HW}) sem manter sessão aberta.
+     * Retorna {@code null} se o processo falhar ou expirar antes de responder.
+     */
+    public static HardwareProbeResult sondarHardware(String portaOpcional) {
+        String comando = (portaOpcional != null && !portaOpcional.isBlank())
+                ? "PROBE_HW|" + b64(portaOpcional.trim())
+                : "PROBE_HW";
+        String linha = executarComandoUnicoComResposta(comando, 3);
+        if (linha == null || !linha.startsWith("OK|")) {
+            return null;
+        }
+        try {
+            return HardwareProbeResult.fromToken(linha.substring(3).trim());
+        } catch (VaultV2Exception | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Consulta o formato atual do cofre via protocolo {@code --ipc-v2} ({@code VAULT_STATUS}).
+     * Retorna {@code null} se não for possível obter resposta válida.
+     */
+    public static VaultStatus consultarEstadoCofre() {
+        String linha = executarComandoUnicoComResposta("VAULT_STATUS", 5);
+        if (linha == null || !linha.startsWith("OK|")) {
+            return null;
+        }
+        try {
+            return VaultStatus.fromToken(linha.substring(3).trim());
+        } catch (VaultV2Exception | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static String executarComandoUnicoComResposta(String comandoUnico, int timeoutSegundos) {
+        synchronized (LOCK) {
+            Process p = null;
+            Thread drainStderr = null;
+            try {
+                ProcessBuilder pb = new ProcessBuilder(obterCaminhoBinario(), "--ipc-v2");
+                p = pb.start();
+
+                final InputStream errStream = p.getErrorStream();
+                drainStderr = new Thread(() -> {
+                    byte[] buf = new byte[512];
+                    int total = 0;
+                    try {
+                        int n;
+                        while ((n = errStream.read(buf)) != -1) {
+                            total += n;
+                            if (total > 4096) {
+                                // Continua drenando sem acumular em memória para evitar deadlock de pipe
+                                total = 4096;
+                            }
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }, "ipc-oneshot-stderr-drain");
+                drainStderr.setDaemon(true);
+                drainStderr.start();
+
+                enviarLinhasStdin(p, comandoUnico);
+
+                String primeiraLinha = null;
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    primeiraLinha = reader.readLine();
+                }
+
+                boolean terminado = p.waitFor(timeoutSegundos, TimeUnit.SECONDS);
+                if (!terminado) {
+                    p.destroyForcibly();
+                    return null;
+                }
+                return primeiraLinha;
+            } catch (Exception e) {
+                if (p != null && p.isAlive()) {
+                    p.destroyForcibly();
+                }
+                return null;
+            } finally {
+                if (drainStderr != null) {
+                    drainStderr.interrupt();
+                }
+            }
+        }
     }
 }
