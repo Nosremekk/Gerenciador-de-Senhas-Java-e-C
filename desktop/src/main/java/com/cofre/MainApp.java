@@ -1,7 +1,17 @@
 package com.cofre;
 
+import com.cofre.security.SecretBuffer;
 import com.cofre.service.BackendService;
 import com.cofre.service.HardwareMonitor;
+import com.cofre.service.VaultDashboardAdapter;
+import com.cofre.service.v2.AsyncVaultService;
+import com.cofre.service.v2.VaultStartupService;
+import com.cofre.service.v2.VaultV2Client;
+import com.cofre.ui.v2.HardwareStatusFormatter;
+import com.cofre.ui.v2.MigrationWizardDialog;
+import com.cofre.ui.v2.RecoveryWizardDialog;
+import com.cofre.ui.v2.ReprovisionWizardDialog;
+import com.cofre.ui.v2.VaultUiErrorMapper;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.value.ChangeListener;
@@ -13,6 +23,7 @@ import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.PasswordField;
+import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.TextField;
 import javafx.scene.image.Image;
 import javafx.scene.image.WritableImage;
@@ -28,7 +39,10 @@ import javafx.stage.Stage;
 public class MainApp extends Application {
 
     private final String mensagemAviso;
-    private static ChangeListener<Boolean> listenerConexao;
+    private static ChangeListener<HardwareMonitor.HardwareState> listenerHardware;
+    private volatile VaultStartupService.StartupStatus vaultStatusAtual = null;
+    private boolean autenticadoEmAndamento = false;
+    private AsyncVaultService activeAuthService = null;
 
     public MainApp() {
         this(null);
@@ -85,6 +99,16 @@ public class MainApp extends Application {
         Label labelStatusPico = new Label();
         labelStatusPico.getStyleClass().add("status-pill");
 
+        Label labelStatusCofre = new Label("⏳ Identificando formato do cofre...");
+        labelStatusCofre.getStyleClass().add("status-pending");
+        labelStatusCofre.setWrapText(true);
+        labelStatusCofre.setMaxWidth(340);
+
+        ProgressIndicator spinnerAuth = new ProgressIndicator();
+        spinnerAuth.setMaxSize(22, 22);
+        spinnerAuth.setVisible(false);
+        spinnerAuth.setManaged(false);
+
         PasswordField campoSenhaOculta = new PasswordField();
         campoSenhaOculta.setPromptText("Digite a senha mestra");
         campoSenhaOculta.setMaxWidth(280);
@@ -131,93 +155,282 @@ public class MainApp extends Application {
         Button botaoEntrar = new Button("Desbloquear Cofre");
         botaoEntrar.getStyleClass().add("btn-primary");
         botaoEntrar.setMaxWidth(320);
+        botaoEntrar.setDisable(true);
 
-        botaoEntrar.disableProperty().bind(HardwareMonitor.conectadoProperty().not());
+        Button botaoRecuperacao = new Button("🆘 Recuperação Emergencial (24 palavras)");
+        botaoRecuperacao.getStyleClass().add("btn-secondary");
+        botaoRecuperacao.setMaxWidth(320);
+        botaoRecuperacao.setVisible(false);
+        botaoRecuperacao.setManaged(false);
 
-        Runnable atualizarStatusHardware = () -> {
-            boolean conectado = HardwareMonitor.isConectado();
-            labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
-            if (conectado) {
-                labelStatusPico.setText("● Token conectado (/dev/ttyACM0)");
-                labelStatusPico.getStyleClass().add("status-connected");
+        Button botaoReprovisionar = new Button("🔄 Reprovisionar Pico W");
+        botaoReprovisionar.getStyleClass().add("btn-secondary");
+        botaoReprovisionar.setMaxWidth(320);
+        botaoReprovisionar.setVisible(false);
+        botaoReprovisionar.setManaged(false);
+
+        Button botaoMigrarV2 = new Button("⬆️ Migrar Cofre V1 → V2");
+        botaoMigrarV2.getStyleClass().add("btn-warning");
+        botaoMigrarV2.setMaxWidth(320);
+        botaoMigrarV2.setVisible(false);
+        botaoMigrarV2.setManaged(false);
+
+        Button botaoReidentificar = new Button("🔁 Tentar Identificar Novamente");
+        botaoReidentificar.getStyleClass().add("btn-secondary");
+        botaoReidentificar.setMaxWidth(320);
+        botaoReidentificar.setVisible(false);
+        botaoReidentificar.setManaged(false);
+
+        Runnable atualizarBotoesPorEstado = () -> {
+            if (autenticadoEmAndamento) {
+                botaoEntrar.setDisable(true);
+                return;
+            }
+            VaultStartupService.StartupStatus st = vaultStatusAtual;
+            HardwareMonitor.HardwareState hw = HardwareMonitor.getHardwareState();
+            if (st == VaultStartupService.StartupStatus.V2) {
+                botaoEntrar.setDisable(hw != HardwareMonitor.HardwareState.V2_READY);
+            } else if (st == VaultStartupService.StartupStatus.V1) {
+                botaoEntrar.setDisable(!HardwareMonitor.isConectado());
             } else {
-                labelStatusPico.setText("○ Chave física desconectada (/dev/ttyACM0)");
-                labelStatusPico.getStyleClass().add("status-disconnected");
+                botaoEntrar.setDisable(true);
             }
         };
 
-        if (listenerConexao != null) {
-            HardwareMonitor.conectadoProperty().removeListener(listenerConexao);
+        Runnable atualizarStatusHardware = () -> {
+            HardwareStatusFormatter.StatusView view = HardwareStatusFormatter.format(
+                    HardwareMonitor.getHardwareState(), HardwareMonitor.obterDispositivoSerial());
+            labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+            labelStatusPico.setText(view.text());
+            labelStatusPico.getStyleClass().add(view.styleClass());
+            atualizarBotoesPorEstado.run();
+        };
+
+        if (listenerHardware != null) {
+            HardwareMonitor.hardwareStateProperty().removeListener(listenerHardware);
         }
-        listenerConexao = (obs, antigo, conectado) -> atualizarStatusHardware.run();
-        HardwareMonitor.conectadoProperty().addListener(listenerConexao);
+        listenerHardware = (obs, antigo, novo) -> atualizarStatusHardware.run();
+        HardwareMonitor.hardwareStateProperty().addListener(listenerHardware);
         atualizarStatusHardware.run();
 
+        Runnable limparCamposSenha = () -> {
+            campoSenhaOculta.clear();
+            campoSenhaVisivel.clear();
+        };
+
+        Runnable removerListenerHardware = () -> {
+            if (listenerHardware != null) {
+                HardwareMonitor.hardwareStateProperty().removeListener(listenerHardware);
+                listenerHardware = null;
+            }
+        };
+
+        Runnable consultarStatusInicial = () -> {
+            vaultStatusAtual = null;
+            atualizarBotoesPorEstado.run();
+            botaoReidentificar.setVisible(false);
+            botaoReidentificar.setManaged(false);
+            labelStatusCofre.setText("⏳ Identificando formato do cofre...");
+            labelStatusCofre.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+            labelStatusCofre.getStyleClass().add("status-pending");
+
+            Thread t = new Thread(() -> {
+                VaultStartupService.StartupCheckResult res = new VaultStartupService().inspectVault();
+                Platform.runLater(() -> {
+                    vaultStatusAtual = res.status();
+                    labelStatusCofre.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+
+                    boolean isV1 = (res.status() == VaultStartupService.StartupStatus.V1);
+                    boolean isV2 = (res.status() == VaultStartupService.StartupStatus.V2);
+                    boolean podeLogar = isV1 || isV2;
+
+                    boxSenha.setVisible(podeLogar);
+                    boxSenha.setManaged(podeLogar);
+                    botaoEntrar.setVisible(podeLogar);
+                    botaoEntrar.setManaged(podeLogar);
+
+                    botaoMigrarV2.setVisible(isV1);
+                    botaoMigrarV2.setManaged(isV1);
+
+                    botaoRecuperacao.setVisible(isV2);
+                    botaoRecuperacao.setManaged(isV2);
+                    botaoReprovisionar.setVisible(isV2);
+                    botaoReprovisionar.setManaged(isV2);
+
+                    boolean erroBackend = (res.status() == VaultStartupService.StartupStatus.BACKEND_UNAVAILABLE);
+                    botaoReidentificar.setVisible(erroBackend);
+                    botaoReidentificar.setManaged(erroBackend);
+
+                    labelStatusCofre.setText(res.message());
+                    if (isV2) {
+                        labelStatusCofre.getStyleClass().add("status-connected");
+                    } else if (isV1 || res.status() == VaultStartupService.StartupStatus.EMPTY) {
+                        labelStatusCofre.getStyleClass().add("status-pending");
+                    } else {
+                        labelStatusCofre.getStyleClass().add("status-disconnected");
+                    }
+                    atualizarBotoesPorEstado.run();
+                });
+            }, "vault-startup-check");
+            t.setDaemon(true);
+            t.start();
+        };
+
+        botaoReidentificar.setOnAction(e -> consultarStatusInicial.run());
+
+        botaoRecuperacao.setOnAction(e -> {
+            limparCamposSenha.run();
+            RecoveryWizardDialog.show(palco, recoveredService -> {
+                removerListenerHardware.run();
+                new DashboardView(VaultDashboardAdapter.forV2(recoveredService)).exibir(palco);
+            });
+        });
+
+        botaoReprovisionar.setOnAction(e -> {
+            limparCamposSenha.run();
+            ReprovisionWizardDialog.show(palco, null, consultarStatusInicial);
+        });
+
+        botaoMigrarV2.setOnAction(e -> {
+            limparCamposSenha.run();
+            MigrationWizardDialog.show(palco, consultarStatusInicial);
+        });
+
         Runnable acaoAutenticar = () -> {
-            if (!HardwareMonitor.isConectado()) {
+            if (autenticadoEmAndamento) return;
+            VaultStartupService.StartupStatus st = vaultStatusAtual;
+            if (st != VaultStartupService.StartupStatus.V1 && st != VaultStartupService.StartupStatus.V2) {
+                return;
+            }
+
+            if (st == VaultStartupService.StartupStatus.V1 && !HardwareMonitor.isConectado()) {
                 labelStatusPico.setText("Conecte o Pico W antes de autenticar!");
                 labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
                 labelStatusPico.getStyleClass().add("status-disconnected");
                 return;
             }
+            if (st == VaultStartupService.StartupStatus.V2
+                    && HardwareMonitor.getHardwareState() != HardwareMonitor.HardwareState.V2_READY) {
+                labelStatusPico.setText("Conecte um Pico W com firmware V2 para autenticar.");
+                labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+                labelStatusPico.getStyleClass().add("status-disconnected");
+                return;
+            }
 
-            String senha = campoSenhaOculta.getText();
-            if (senha == null || senha.isEmpty()) return;
+            String senhaDigitada = campoSenhaOculta.getText();
+            if (senhaDigitada == null || senhaDigitada.isEmpty()) return;
 
-            botaoEntrar.disableProperty().unbind();
+            autenticadoEmAndamento = true;
             botaoEntrar.setDisable(true);
+            botaoRecuperacao.setDisable(true);
+            botaoReprovisionar.setDisable(true);
+            botaoMigrarV2.setDisable(true);
             campoSenhaOculta.setDisable(true);
             campoSenhaVisivel.setDisable(true);
             btnToggleVerSenha.setDisable(true);
+            spinnerAuth.setVisible(true);
+            spinnerAuth.setManaged(true);
 
-            labelStatusPico.setText("⏳ Aperte o botão no Pico W...");
+            labelStatusPico.setText(st == VaultStartupService.StartupStatus.V2
+                    ? "⏳ Autenticando com Pico W V2..."
+                    : "⏳ Aperte o botão no Pico W...");
             labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
             labelStatusPico.getStyleClass().add("status-pending");
 
-            new Thread(() -> {
-                boolean sucesso = BackendService.autenticar(senha);
+            HardwareMonitor.setPaused(true);
 
-                Platform.runLater(() -> {
-                    botaoEntrar.disableProperty().bind(HardwareMonitor.conectadoProperty().not());
-                    campoSenhaOculta.setDisable(false);
-                    campoSenhaVisivel.setDisable(false);
-                    btnToggleVerSenha.setDisable(false);
+            if (st == VaultStartupService.StartupStatus.V1) {
+                limparCamposSenha.run();
+                new Thread(() -> {
+                    boolean sucesso = BackendService.autenticar(senhaDigitada);
+                    Platform.runLater(() -> {
+                        HardwareMonitor.setPaused(false);
+                        autenticadoEmAndamento = false;
+                        spinnerAuth.setVisible(false);
+                        spinnerAuth.setManaged(false);
+                        campoSenhaOculta.setDisable(false);
+                        campoSenhaVisivel.setDisable(false);
+                        btnToggleVerSenha.setDisable(false);
+                        botaoRecuperacao.setDisable(false);
+                        botaoReprovisionar.setDisable(false);
+                        botaoMigrarV2.setDisable(false);
 
-                    if (sucesso) {
-                        if (listenerConexao != null) {
-                            HardwareMonitor.conectadoProperty().removeListener(listenerConexao);
-                            listenerConexao = null;
-                        }
-                        new DashboardView(senha).exibir(palco);
-                    } else {
-                        labelStatusPico.setText("Falha na autenticação ou tempo esgotado!");
-                        labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
-                        labelStatusPico.getStyleClass().add("status-disconnected");
-                        campoSenhaOculta.clear();
-                        if (campoSenhaOculta.isVisible()) {
-                            campoSenhaOculta.requestFocus();
+                        if (sucesso) {
+                            removerListenerHardware.run();
+                            new DashboardView(senhaDigitada).exibir(palco);
                         } else {
-                            campoSenhaVisivel.requestFocus();
+                            atualizarBotoesPorEstado.run();
+                            labelStatusPico.setText("Falha na autenticação ou tempo esgotado!");
+                            labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+                            labelStatusPico.getStyleClass().add("status-disconnected");
+                            if (campoSenhaOculta.isVisible()) campoSenhaOculta.requestFocus();
+                            else campoSenhaVisivel.requestFocus();
                         }
-                    }
-                });
-            }).start();
+                    });
+                }, "v1-auth-thread").start();
+            } else {
+                SecretBuffer senhaBuf = SecretBuffer.fromCharSequence(senhaDigitada);
+                limparCamposSenha.run();
+                AsyncVaultService asyncService = new AsyncVaultService(new VaultV2Client());
+                activeAuthService = asyncService;
+                asyncService.submitFx(
+                        () -> {
+                            try (senhaBuf) {
+                                asyncService.getClient().connect();
+                                asyncService.getClient().authV2(senhaBuf);
+                                return asyncService;
+                            }
+                        },
+                        service -> {
+                            HardwareMonitor.setPaused(false);
+                            autenticadoEmAndamento = false;
+                            activeAuthService = null;
+                            removerListenerHardware.run();
+                            new DashboardView(VaultDashboardAdapter.forV2(service)).exibir(palco);
+                        },
+                        err -> {
+                            HardwareMonitor.setPaused(false);
+                            autenticadoEmAndamento = false;
+                            activeAuthService = null;
+                            asyncService.close();
+                            spinnerAuth.setVisible(false);
+                            spinnerAuth.setManaged(false);
+                            campoSenhaOculta.setDisable(false);
+                            campoSenhaVisivel.setDisable(false);
+                            btnToggleVerSenha.setDisable(false);
+                            botaoRecuperacao.setDisable(false);
+                            botaoReprovisionar.setDisable(false);
+                            botaoMigrarV2.setDisable(false);
+                            atualizarBotoesPorEstado.run();
+
+                            Throwable cause = err.getCause() != null ? err.getCause() : err;
+                            labelStatusPico.setText(VaultUiErrorMapper.toUserMessage(cause));
+                            labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+                            labelStatusPico.getStyleClass().add("status-disconnected");
+                            if (campoSenhaOculta.isVisible()) campoSenhaOculta.requestFocus();
+                            else campoSenhaVisivel.requestFocus();
+                        }
+                );
+            }
         };
 
         botaoEntrar.setOnAction(e -> acaoAutenticar.run());
         campoSenhaOculta.setOnAction(e -> acaoAutenticar.run());
         campoSenhaVisivel.setOnAction(e -> acaoAutenticar.run());
 
-        VBox cartaoCentral = new VBox(14, labelIcone, labelTitulo, labelSubtitulo, labelStatusPico, boxSenha, botaoEntrar);
+        VBox cartaoCentral = new VBox(12,
+                labelIcone, labelTitulo, labelSubtitulo, labelStatusCofre, labelStatusPico,
+                boxSenha, spinnerAuth, botaoEntrar,
+                botaoRecuperacao, botaoReprovisionar, botaoMigrarV2, botaoReidentificar);
         cartaoCentral.getStyleClass().add("card-pane");
         cartaoCentral.setAlignment(Pos.CENTER);
-        cartaoCentral.setMaxWidth(380);
+        cartaoCentral.setMaxWidth(400);
 
         if (mensagemAviso != null && !mensagemAviso.isBlank()) {
             Label labelAviso = new Label("⚠️ " + mensagemAviso);
             labelAviso.getStyleClass().add("alert-banner");
             labelAviso.setWrapText(true);
-            labelAviso.setMaxWidth(320);
+            labelAviso.setMaxWidth(340);
             cartaoCentral.getChildren().add(3, labelAviso);
         }
 
@@ -225,12 +438,22 @@ public class MainApp extends Application {
         layoutGeral.setAlignment(Pos.CENTER);
         layoutGeral.setPadding(new Insets(20));
 
-        Scene cena = new Scene(layoutGeral, 450, 480);
+        Scene cena = new Scene(layoutGeral, 480, 560);
         ThemeManager.applyTheme(cena);
 
         palco.setScene(cena);
-        palco.setOnCloseRequest(e -> HardwareMonitor.pararMonitoramento());
+        palco.setOnCloseRequest(e -> {
+            limparCamposSenha.run();
+            removerListenerHardware.run();
+            if (activeAuthService != null) {
+                activeAuthService.close();
+                activeAuthService = null;
+            }
+            HardwareMonitor.pararMonitoramento();
+        });
         palco.show();
+
+        consultarStatusInicial.run();
     }
 
     public static void aplicarCss(Scene cena) {

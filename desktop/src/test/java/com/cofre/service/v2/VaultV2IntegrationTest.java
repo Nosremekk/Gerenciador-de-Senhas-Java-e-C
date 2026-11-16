@@ -11,6 +11,7 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
@@ -274,6 +275,62 @@ class VaultV2IntegrationTest {
                 abruptClient.forceTerminate();
                 assertEquals(VaultSessionState.DISCONNECTED, abruptClient.getState());
             }
+        }
+    }
+
+    @Test
+    void cancelledMigrationWrongRecoveryKeyAndCorruptVaultDetection(@TempDir Path tempHome) throws Exception {
+        Path repoRoot = resolveRepoRoot();
+        Path binary = repoRoot.resolve("core/gerenciador_senhas");
+
+        try (SimulatorHandle simV1 = new SimulatorHandle(repoRoot, "v1_emulation");
+             SimulatorHandle simV2 = new SimulatorHandle(repoRoot, "normal")) {
+            Map<String, String> envV1 = Map.of("HOME", tempHome.toString(), "PICO_SERIAL_PORT", simV1.ptyPath);
+            Map<String, String> envV2 = Map.of("HOME", tempHome.toString(), "PICO_SERIAL_PORT", simV2.ptyPath);
+
+            // Inicializa cofre V1 sintético
+            String v1Master = "SenhaMestraV1#Cancel";
+            ProcessBuilder initPb = new ProcessBuilder(binary.toString());
+            initPb.environment().putAll(envV1);
+            initPb.redirectErrorStream(true);
+            Process initProc = initPb.start();
+            try (BufferedWriter iw = new BufferedWriter(new OutputStreamWriter(initProc.getOutputStream(), StandardCharsets.UTF_8))) {
+                iw.write(v1Master + "\n" + v1Master + "\n0\n");
+                iw.flush();
+            }
+            assertTrue(initProc.waitFor(15, TimeUnit.SECONDS));
+            List<String> addV1 = runOneShotIpcV2(binary, envV1, "ADD", b64(v1Master), b64("SrvV1"), b64("u1"), b64("p1"));
+            assertTrue(addV1.stream().anyMatch(l -> l.equals("OK") || l.startsWith("OK|")));
+
+            // Inicia migração, testa Recovery Key incorreta e cancela (MIGRATE_ABORT)
+            try (VaultV2Client client = new VaultV2Client(new SubprocessIpcTransport(binary.toString(), envV2));
+                 SecretBuffer masterBuf = SecretBuffer.fromCharSequence(v1Master);
+                 SecretBuffer wrongRk = SecretBuffer.fromCharSequence("abandon ".repeat(23) + "ability")) {
+                client.connect();
+                assertEquals(VaultStatus.V1, client.getVaultStatus());
+
+                try (SecretBuffer rk = client.beginMigration(masterBuf, simV1.ptyPath, simV2.ptyPath)) {
+                    assertFalse(rk.isEmpty());
+                }
+                VaultV2Exception rkErr = assertThrows(VaultV2Exception.class,
+                        () -> client.confirmMigrationRecovery(wrongRk));
+                assertEquals(IpcErrorCode.RECOVERY_CONFIRMATION, rkErr.getErrorCode());
+
+                client.abortMigration();
+                assertEquals(VaultSessionState.LOCKED, client.getState());
+                assertEquals(VaultStatus.V1, client.getVaultStatus());
+            }
+
+            // Cofre corrompido detectado sem sobrescrever o arquivo existente
+            Path vaultFile = tempHome.resolve(".gerenciador_senhas/vault.dat");
+            byte[] corruptPayload = "CORRUPT_HEADER_DATA".getBytes(StandardCharsets.UTF_8);
+            Files.write(vaultFile, corruptPayload);
+            VaultStartupService startup = new VaultStartupService(
+                    () -> new VaultV2Client(new SubprocessIpcTransport(binary.toString(), envV2)));
+            VaultStartupService.StartupCheckResult res = startup.inspectVault();
+            assertNotEquals(VaultStartupService.StartupStatus.V2, res.status());
+            assertNotEquals(VaultStartupService.StartupStatus.EMPTY, res.status());
+            assertArrayEquals(corruptPayload, Files.readAllBytes(vaultFile));
         }
     }
 }

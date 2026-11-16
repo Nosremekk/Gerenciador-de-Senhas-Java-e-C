@@ -2,8 +2,15 @@ package com.cofre;
 
 import com.cofre.model.Credencial;
 import com.cofre.model.ResultadoAuditoria;
-import com.cofre.service.BackendService;
+import com.cofre.security.SecretBuffer;
 import com.cofre.service.HardwareMonitor;
+import com.cofre.service.VaultDashboardAdapter;
+import com.cofre.service.v2.IpcErrorCode;
+import com.cofre.service.v2.VaultV2Exception;
+import com.cofre.ui.v2.HardwareStatusFormatter;
+import com.cofre.ui.v2.IndeterminateTransactionDialog;
+import com.cofre.ui.v2.ReprovisionWizardDialog;
+import com.cofre.ui.v2.VaultUiErrorMapper;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
@@ -34,12 +41,13 @@ import javafx.util.Duration;
 
 import java.io.File;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.List;
 
 public class DashboardView {
 
     private final ObservableList<Credencial> dados = FXCollections.observableArrayList();
-    private String senhaMestra;
+    private final VaultDashboardAdapter adapter;
     private final SecureRandom random = new SecureRandom();
 
     private final BooleanProperty mostrarSenhas = new SimpleBooleanProperty(false);
@@ -51,10 +59,16 @@ public class DashboardView {
     private Timeline timerClipboard;
     private String ultimaSenhaCopiada = null;
 
-    private ChangeListener<Boolean> listenerHardware;
+    private ChangeListener<HardwareMonitor.HardwareState> listenerHardware;
+    private final List<Stage> childModals = new ArrayList<>();
+    private boolean bloqueando = false;
 
     public DashboardView(String senhaMestra) {
-        this.senhaMestra = senhaMestra;
+        this(VaultDashboardAdapter.forV1(senhaMestra));
+    }
+
+    public DashboardView(VaultDashboardAdapter adapter) {
+        this.adapter = adapter;
     }
 
     public void exibir(Stage palco) {
@@ -131,19 +145,31 @@ public class DashboardView {
         Label labelStatus = new Label("Carregando...");
         labelStatus.getStyleClass().add("status-info");
 
-        Label labelPicoStatus = new Label(HardwareMonitor.isConectado() ? "● HSM Conectado" : "○ HSM Desconectado");
-        labelPicoStatus.getStyleClass().addAll("status-pill", HardwareMonitor.isConectado() ? "status-connected" : "status-disconnected");
+        Label labelPicoStatus = new Label();
+        labelPicoStatus.getStyleClass().add("status-pill");
+        Runnable atualizarStatusPico = () -> {
+            if (adapter.isReadOnly()) {
+                labelPicoStatus.setText("🆘 Modo Recuperação (Somente Leitura)");
+                labelPicoStatus.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+                labelPicoStatus.getStyleClass().add("status-pending");
+                return;
+            }
+            HardwareStatusFormatter.StatusView view = HardwareStatusFormatter.format(
+                    HardwareMonitor.getHardwareState(), HardwareMonitor.obterDispositivoSerial());
+            labelPicoStatus.setText(view.text());
+            labelPicoStatus.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+            labelPicoStatus.getStyleClass().add(view.styleClass());
+        };
+        atualizarStatusPico.run();
 
-        listenerHardware = (obs, antigo, conectado) -> {
-            labelPicoStatus.setText(conectado ? "● HSM Conectado" : "○ HSM Desconectado");
-            labelPicoStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
-            labelPicoStatus.getStyleClass().add(conectado ? "status-connected" : "status-disconnected");
-
-            if (!conectado) {
+        listenerHardware = (obs, antigo, novo) -> {
+            atualizarStatusPico.run();
+            boolean conectado = HardwareMonitor.isConectado();
+            if (!adapter.isReadOnly() && !conectado) {
                 Platform.runLater(() -> bloquearCofre(palco, "Chave física desconectada! Cofre bloqueado por segurança."));
             }
         };
-        HardwareMonitor.conectadoProperty().addListener(listenerHardware);
+        HardwareMonitor.hardwareStateProperty().addListener(listenerHardware);
 
         Button btnCopiar = new Button("Copiar");
         btnCopiar.getStyleClass().add("btn-primary");
@@ -176,28 +202,38 @@ public class DashboardView {
 
                 confirmacao.showAndWait().ifPresent(resposta -> {
                     if (resposta == ButtonType.OK) {
-                        Stage dialogFeedback = exibirFeedbackHardware(palco, "Aguardando confirmação no Pico W...");
-                        new Thread(() -> {
-                            boolean ok = BackendService.deletarCredencial(senhaMestra, selecionada.getId());
-                            Platform.runLater(() -> {
-                                dialogFeedback.close();
-                                if (ok) {
-                                    recarregarTabela(labelStatus);
+                        HardwareMonitor.setPaused(true);
+                        Stage dialogFeedback = exibirFeedbackHardware(palco, "Excluindo credencial no cofre...");
+                        adapter.deleteRecord(selecionada.getId()).whenComplete((ok, err) -> Platform.runLater(() -> {
+                            HardwareMonitor.setPaused(false);
+                            dialogFeedback.close();
+                            if (err != null) {
+                                Throwable cause = err.getCause() != null ? err.getCause() : err;
+                                if (cause instanceof VaultV2Exception ve && ve.getErrorCode() == IpcErrorCode.VAULT_CONFLICT) {
+                                    tratarConflitoCofre(palco, labelStatus, null);
                                 } else {
-                                    labelStatus.setText("Falha ao excluir credencial.");
+                                    labelStatus.setText(VaultUiErrorMapper.toUserMessage(cause));
                                     labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
                                     labelStatus.getStyleClass().add("status-disconnected");
                                 }
-                            });
-                        }).start();
+                            } else if (Boolean.TRUE.equals(ok)) {
+                                recarregarTabela(labelStatus);
+                            } else {
+                                labelStatus.setText("Falha ao excluir credencial.");
+                                labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
+                                labelStatus.getStyleClass().add("status-disconnected");
+                            }
+                        }));
                     }
                 });
             }
         });
 
         btnCopiar.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull());
-        btnEditar.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull());
-        btnExcluir.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull());
+        btnEditar.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull()
+                .or(new SimpleBooleanProperty(adapter.isReadOnly())));
+        btnExcluir.disableProperty().bind(tabela.getSelectionModel().selectedItemProperty().isNull()
+                .or(new SimpleBooleanProperty(adapter.isReadOnly())));
 
         tabela.setOnKeyPressed(event -> {
             if (event.getCode() == KeyCode.DELETE || event.getCode() == KeyCode.BACK_SPACE) {
@@ -248,6 +284,7 @@ public class DashboardView {
 
         Button btnAdicionar = new Button("+ Nova Senha");
         btnAdicionar.getStyleClass().add("btn-success");
+        btnAdicionar.setDisable(adapter.isReadOnly());
         btnAdicionar.setOnAction(e -> abrirModalFormulario(palco, labelStatus, null));
 
         Button btnAuditoria = new Button("🛡️ Auditoria");
@@ -258,52 +295,69 @@ public class DashboardView {
         btnConfiguracoes.getStyleClass().add("btn-secondary");
 
         MenuItem itemTrocarSenha = new MenuItem("🔑 Alterar Senha Mestra...");
+        itemTrocarSenha.setDisable(adapter.isReadOnly());
         itemTrocarSenha.setOnAction(e -> abrirModalAlterarSenha(palco, labelStatus));
+
+        MenuItem itemReprovisionar = new MenuItem("🔄 Reprovisionar Pico W (Slot 0)...");
+        itemReprovisionar.setVisible(adapter.isV2());
+        itemReprovisionar.setOnAction(e -> ReprovisionWizardDialog.show(
+                palco,
+                adapter.isReadOnly() ? adapter.getV2Service() : null,
+                () -> bloquearCofre(palco, "Reprovisionamento concluído! Autentique-se com o novo Pico W.")));
 
         MenuItem itemAlternarTema = new MenuItem("🌓 Alternar Tema Claro / Escuro");
         itemAlternarTema.setOnAction(e -> ThemeManager.toggleTheme());
 
-        MenuItem itemCsv = new MenuItem("📄 Exportar para CSV...");
+        MenuItem itemCsv = new MenuItem(adapter.supportsExportAndBackup()
+                ? "📄 Exportar para CSV..."
+                : "📄 Exportar para CSV (Indisponível no V2)");
+        itemCsv.setDisable(!adapter.supportsExportAndBackup());
         itemCsv.setOnAction(e -> {
+            if (!adapter.supportsExportAndBackup()) return;
             FileChooser fc = new FileChooser();
             fc.setTitle("Salvar exportação CSV");
             fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("Arquivo CSV (*.csv)", "*.csv"));
             fc.setInitialFileName("senhas_exportadas.csv");
             File file = fc.showSaveDialog(palco);
             if (file != null) {
+                HardwareMonitor.setPaused(true);
                 Stage dialogFeedback = exibirFeedbackHardware(palco, "Validando token no Pico W...");
-                new Thread(() -> {
-                    boolean ok = BackendService.exportarCsv(senhaMestra, file.getAbsolutePath());
-                    Platform.runLater(() -> {
-                        dialogFeedback.close();
-                        labelStatus.setText(ok ? "CSV gerado com sucesso!" : "Erro ao exportar CSV.");
-                        labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
-                        labelStatus.getStyleClass().add(ok ? "status-connected" : "status-disconnected");
-                    });
-                }).start();
+                adapter.exportCsvV1(file.getAbsolutePath()).whenComplete((ok, err) -> Platform.runLater(() -> {
+                    HardwareMonitor.setPaused(false);
+                    dialogFeedback.close();
+                    boolean sucesso = Boolean.TRUE.equals(ok) && err == null;
+                    labelStatus.setText(sucesso ? "CSV gerado com sucesso!" : "Erro ao exportar CSV.");
+                    labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
+                    labelStatus.getStyleClass().add(sucesso ? "status-connected" : "status-disconnected");
+                }));
             }
         });
 
-        MenuItem itemBackup = new MenuItem("💾 Criar Backup Criptografado...");
+        MenuItem itemBackup = new MenuItem(adapter.supportsExportAndBackup()
+                ? "💾 Criar Backup Criptografado..."
+                : "💾 Backup V1 (Indisponível no V2)");
+        itemBackup.setDisable(!adapter.supportsExportAndBackup());
         itemBackup.setOnAction(e -> {
+            if (!adapter.supportsExportAndBackup()) return;
             DirectoryChooser dc = new DirectoryChooser();
             dc.setTitle("Selecionar pasta para backup seguro");
             File dir = dc.showDialog(palco);
             if (dir != null) {
+                HardwareMonitor.setPaused(true);
                 Stage dialogFeedback = exibirFeedbackHardware(palco, "Validando token no Pico W...");
-                new Thread(() -> {
-                    boolean ok = BackendService.exportarBackup(senhaMestra, dir.getAbsolutePath());
-                    Platform.runLater(() -> {
-                        dialogFeedback.close();
-                        labelStatus.setText(ok ? "Backup (.dat, .txt, .bin) concluído!" : "Falha no backup.");
-                        labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
-                        labelStatus.getStyleClass().add(ok ? "status-connected" : "status-disconnected");
-                    });
-                }).start();
+                adapter.exportBackupV1(dir.getAbsolutePath()).whenComplete((ok, err) -> Platform.runLater(() -> {
+                    HardwareMonitor.setPaused(false);
+                    dialogFeedback.close();
+                    boolean sucesso = Boolean.TRUE.equals(ok) && err == null;
+                    labelStatus.setText(sucesso ? "Backup (.dat, .txt, .bin) concluído!" : "Falha no backup.");
+                    labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected");
+                    labelStatus.getStyleClass().add(sucesso ? "status-connected" : "status-disconnected");
+                }));
             }
         });
 
-        btnConfiguracoes.getItems().addAll(itemTrocarSenha, itemAlternarTema, new SeparatorMenuItem(), itemCsv, itemBackup);
+        btnConfiguracoes.getItems().addAll(itemTrocarSenha, itemReprovisionar, itemAlternarTema,
+                new SeparatorMenuItem(), itemCsv, itemBackup);
 
         Button btnBloquearManual = new Button("🔒 Bloquear");
         btnBloquearManual.getStyleClass().add("btn-danger");
@@ -317,11 +371,30 @@ public class DashboardView {
         HBox.setHgrow(barraAcoes.getChildren().get(1), Priority.ALWAYS);
         barraAcoes.setAlignment(Pos.CENTER_LEFT);
 
-        VBox layout = new VBox(14, barraTopo, tabela, barraAcoes);
+        VBox layout = new VBox(14);
+        layout.getChildren().add(barraTopo);
+        if (adapter.isReadOnly()) {
+            Label lblModoLeitura = new Label(
+                    "🆘 Sessão aberta em modo de recuperação (Slot 1 — somente leitura). "
+                    + "Para voltar a editar ou adicionar credenciais, reprovisione um Pico W V2.");
+            lblModoLeitura.setWrapText(true);
+            Button btnReprovBanner = new Button("🔄 Reprovisionar Pico W");
+            btnReprovBanner.getStyleClass().add("btn-primary");
+            btnReprovBanner.setOnAction(e -> ReprovisionWizardDialog.show(
+                    palco,
+                    adapter.getV2Service(),
+                    () -> bloquearCofre(palco, "Reprovisionamento concluído! Autentique-se com o novo Pico W.")));
+            HBox bannerRecuperacao = new HBox(12, lblModoLeitura, new Region(), btnReprovBanner);
+            HBox.setHgrow(bannerRecuperacao.getChildren().get(1), Priority.ALWAYS);
+            bannerRecuperacao.getStyleClass().add("alert-banner");
+            bannerRecuperacao.setAlignment(Pos.CENTER_LEFT);
+            layout.getChildren().add(bannerRecuperacao);
+        }
+        layout.getChildren().addAll(tabela, barraAcoes);
         layout.setPadding(new Insets(18));
         VBox.setVgrow(tabela, Priority.ALWAYS);
 
-        Scene cena = new Scene(layout, 940, 540);
+        Scene cena = new Scene(layout, 960, 560);
         ThemeManager.applyTheme(cena);
 
         iniciarTimerInatividade(palco, cena);
@@ -330,6 +403,11 @@ public class DashboardView {
         palco.setOnCloseRequest(e -> {
             if (timerInatividade != null) timerInatividade.stop();
             if (timerClipboard != null) timerClipboard.stop();
+            if (listenerHardware != null) {
+                HardwareMonitor.hardwareStateProperty().removeListener(listenerHardware);
+            }
+            dados.clear();
+            adapter.lockAndClose();
             HardwareMonitor.pararMonitoramento();
         });
         palco.show();
@@ -426,25 +504,39 @@ public class DashboardView {
                 return;
             }
 
+            SecretBuffer atualBuf = SecretBuffer.fromCharSequence(atual);
+            SecretBuffer novaBuf = SecretBuffer.fromCharSequence(nova);
+            txtAtual.clear();
+            txtNova.clear();
+            txtConfirma.clear();
+
+            HardwareMonitor.setPaused(true);
             Stage feedback = exibirFeedbackHardware(modal, "Recalculando chaves no Pico W...");
             btnConfirmar.setDisable(true);
 
-            new Thread(() -> {
-                boolean sucesso = BackendService.alterarSenhaMestra(atual, nova);
-                Platform.runLater(() -> {
-                    feedback.close();
-                    if (sucesso) {
-                        this.senhaMestra = nova;
+            adapter.changeMasterPassword(atualBuf, novaBuf).whenComplete((sucesso, err) -> Platform.runLater(() -> {
+                HardwareMonitor.setPaused(false);
+                feedback.close();
+                if (err != null) {
+                    Throwable cause = err.getCause() != null ? err.getCause() : err;
+                    if (cause instanceof VaultV2Exception ve && ve.isOutcomeIndeterminate()) {
                         modal.close();
-                        statusDashboard.setText("Senha mestra alterada com sucesso!");
-                        statusDashboard.getStyleClass().removeAll("status-connected", "status-disconnected");
-                        statusDashboard.getStyleClass().add("status-connected");
+                        IndeterminateTransactionDialog.show(palcoPai, "CHANGE_MASTER_V2",
+                                () -> bloquearCofre(palcoPai, "Verifique suas credenciais após reconciliação."));
                     } else {
                         btnConfirmar.setDisable(false);
-                        lblErro.setText("Falha: senha atual incorreta ou erro no token.");
+                        lblErro.setText(VaultUiErrorMapper.toUserMessage(cause));
                     }
-                });
-            }).start();
+                } else if (Boolean.TRUE.equals(sucesso)) {
+                    modal.close();
+                    statusDashboard.setText("Senha mestra alterada com sucesso!");
+                    statusDashboard.getStyleClass().removeAll("status-connected", "status-disconnected");
+                    statusDashboard.getStyleClass().add("status-connected");
+                } else {
+                    btnConfirmar.setDisable(false);
+                    lblErro.setText("Falha: senha atual incorreta ou erro no token.");
+                }
+            }));
         });
 
         Label titulo = new Label("🔑 Alteração de Senha Mestra");
@@ -459,6 +551,13 @@ public class DashboardView {
         ThemeManager.applyTheme(cena);
         vincularInatividade(cena);
         modal.setScene(cena);
+        childModals.add(modal);
+        modal.setOnHidden(e -> {
+            txtAtual.clear();
+            txtNova.clear();
+            txtConfirma.clear();
+            childModals.remove(modal);
+        });
         modal.show();
         Platform.runLater(txtAtual::requestFocus);
     }
@@ -508,8 +607,17 @@ public class DashboardView {
     }
 
     private void bloquearCofre(Stage palco, String motivo) {
+        if (bloqueando) return;
+        bloqueando = true;
         if (timerInatividade != null) timerInatividade.stop();
         if (timerClipboard != null) timerClipboard.stop();
+
+        for (Stage m : new ArrayList<>(childModals)) {
+            if (m.isShowing()) {
+                m.close();
+            }
+        }
+        childModals.clear();
 
         if (ultimaSenhaCopiada != null) {
             Clipboard clip = Clipboard.getSystemClipboard();
@@ -520,24 +628,49 @@ public class DashboardView {
         }
 
         if (listenerHardware != null) {
-            HardwareMonitor.conectadoProperty().removeListener(listenerHardware);
+            HardwareMonitor.hardwareStateProperty().removeListener(listenerHardware);
         }
 
-        this.senhaMestra = null;
         dados.clear();
+        adapter.lockAndClose();
         new MainApp(motivo).start(palco);
     }
 
     private void recarregarTabela(Label labelStatus) {
-        new Thread(() -> {
-            List<Credencial> lista = BackendService.carregarCredenciais(senhaMestra);
-            Platform.runLater(() -> {
-                dados.setAll(lista);
-                labelStatus.setText(lista.size() + " credenciais no cofre");
+        adapter.listRecords().whenComplete((lista, err) -> Platform.runLater(() -> {
+            if (err != null) {
+                Throwable cause = err.getCause() != null ? err.getCause() : err;
+                labelStatus.setText(VaultUiErrorMapper.toUserMessage(cause));
                 labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
-                labelStatus.getStyleClass().add("status-info");
-            });
-        }).start();
+                labelStatus.getStyleClass().add("status-disconnected");
+                return;
+            }
+            dados.setAll(lista);
+            labelStatus.setText(lista.size() + " credenciais no cofre");
+            labelStatus.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+            labelStatus.getStyleClass().add("status-info");
+        }));
+    }
+
+    private void tratarConflitoCofre(Stage owner, Label statusDashboard, Stage modalToClose) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(owner);
+        alert.setTitle("Conflito de Versão no Cofre (VAULT_CONFLICT)");
+        alert.setHeaderText("O cofre foi modificado por outra sessão.");
+        alert.setContentText("Suas alterações locais não foram gravadas para evitar sobrescrita.\n"
+                + "Deseja descartar a edição atual e recarregar os dados mais recentes do cofre?");
+        ButtonType btnRecarregar = new ButtonType("Recarregar do Cofre");
+        ButtonType btnCancelar = new ButtonType("Manter Edição", ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(btnRecarregar, btnCancelar);
+        ThemeManager.applyTheme(alert.getDialogPane().getScene());
+        alert.showAndWait().ifPresent(choice -> {
+            if (choice == btnRecarregar) {
+                if (modalToClose != null) {
+                    modalToClose.close();
+                }
+                recarregarTabela(statusDashboard);
+            }
+        });
     }
 
     private void abrirModalFormulario(Stage palcoPai, Label statusDashboard, Credencial credencialExistente) {
@@ -656,27 +789,39 @@ public class DashboardView {
                 return;
             }
 
+            SecretBuffer senhaBuf = SecretBuffer.fromCharSequence(p);
             lblErroValidacao.setVisible(false);
             btnSalvar.setDisable(true);
-            Stage feedback = exibirFeedbackHardware(modal, "Gravando com chave do Pico W...");
+            HardwareMonitor.setPaused(true);
+            Stage feedback = exibirFeedbackHardware(modal, "Gravando no cofre...");
 
-            new Thread(() -> {
-                boolean ok = isEdicao
-                        ? BackendService.editarCredencial(senhaMestra, credencialExistente.getId(), s, u, p)
-                        : BackendService.adicionarCredencial(senhaMestra, s, u, p);
+            var op = isEdicao
+                    ? adapter.updateRecord(credencialExistente.getId(), s, u, senhaBuf)
+                    : adapter.addRecord(s, u, senhaBuf);
 
-                Platform.runLater(() -> {
-                    feedback.close();
-                    if (ok) {
-                        modal.close();
-                        recarregarTabela(statusDashboard);
+            op.whenComplete((ok, err) -> Platform.runLater(() -> {
+                HardwareMonitor.setPaused(false);
+                feedback.close();
+                if (err != null) {
+                    btnSalvar.setDisable(false);
+                    Throwable cause = err.getCause() != null ? err.getCause() : err;
+                    if (cause instanceof VaultV2Exception ve && ve.getErrorCode() == IpcErrorCode.VAULT_CONFLICT) {
+                        tratarConflitoCofre(modal, statusDashboard, modal);
                     } else {
-                        btnSalvar.setDisable(false);
-                        lblErroValidacao.setText("Erro ao salvar no cofre (verifique o token).");
+                        lblErroValidacao.setText(VaultUiErrorMapper.toUserMessage(cause));
                         lblErroValidacao.setVisible(true);
                     }
-                });
-            }).start();
+                } else if (Boolean.TRUE.equals(ok)) {
+                    txtSenhaOculta.clear();
+                    txtSenhaVisivel.clear();
+                    modal.close();
+                    recarregarTabela(statusDashboard);
+                } else {
+                    btnSalvar.setDisable(false);
+                    lblErroValidacao.setText("Erro ao salvar no cofre (verifique o token).");
+                    lblErroValidacao.setVisible(true);
+                }
+            }));
         });
 
         VBox layoutModal = new VBox(12, lblTituloModal, txtServico, txtUsuario, boxLinhaSenha, boxGerador, lblErroValidacao, btnSalvar);
@@ -689,6 +834,12 @@ public class DashboardView {
         vincularInatividade(cenaModal);
 
         modal.setScene(cenaModal);
+        childModals.add(modal);
+        modal.setOnHidden(e -> {
+            txtSenhaOculta.clear();
+            txtSenhaVisivel.clear();
+            childModals.remove(modal);
+        });
         modal.show();
         Platform.runLater(txtServico::requestFocus);
     }
@@ -721,34 +872,38 @@ public class DashboardView {
         layout.setPadding(new Insets(22));
         layout.setAlignment(Pos.CENTER);
 
-        Stage feedback = exibirFeedbackHardware(palcoPai, "Validando token no Pico W...");
-        new Thread(() -> {
-            ResultadoAuditoria res = BackendService.executarAuditoria(senhaMestra);
-            Platform.runLater(() -> {
-                feedback.close();
-                if (res == null || res.total == 0) {
-                    lblStatus.setText("Nenhum registro disponível para auditar.");
-                    return;
-                }
+        HardwareMonitor.setPaused(true);
+        Stage feedback = exibirFeedbackHardware(palcoPai, "Auditando credenciais...");
+        adapter.audit().whenComplete((res, err) -> Platform.runLater(() -> {
+            HardwareMonitor.setPaused(false);
+            feedback.close();
+            if (err != null) {
+                Throwable cause = err.getCause() != null ? err.getCause() : err;
+                lblStatus.setText(VaultUiErrorMapper.toUserMessage(cause));
+                return;
+            }
+            if (res == null || res.total == 0) {
+                lblStatus.setText("Nenhum registro disponível para auditar.");
+                return;
+            }
 
-                double score = res.getScoreSeguranca();
-                barraScore.setProgress(score);
-                lblStatus.setText(String.format("Índice Geral de Segurança: %.0f%%", score * 100));
+            double score = res.getScoreSeguranca();
+            barraScore.setProgress(score);
+            lblStatus.setText(String.format("Índice Geral de Segurança: %.0f%%", score * 100));
 
-                Label lblTotal = new Label("• Total de credenciais analisadas: " + res.total);
-                Label lblMF = new Label("• Senhas muito fortes: " + res.muitoFortes);
-                lblMF.getStyleClass().add("status-connected");
-                Label lblF = new Label("• Senhas fortes: " + res.fortes);
-                Label lblM = new Label("• Senhas médias: " + res.medias);
-                lblM.getStyleClass().add("status-pending");
-                Label lblFracas = new Label("• Senhas fracas: " + res.fracas);
-                lblFracas.getStyleClass().add("status-disconnected");
-                Label lblRepetidas = new Label("• Senhas duplicadas / repetidas: " + res.repetidas);
-                lblRepetidas.getStyleClass().add("status-disconnected");
+            Label lblTotal = new Label("• Total de credenciais analisadas: " + res.total);
+            Label lblMF = new Label("• Senhas muito fortes: " + res.muitoFortes);
+            lblMF.getStyleClass().add("status-connected");
+            Label lblF = new Label("• Senhas fortes: " + res.fortes);
+            Label lblM = new Label("• Senhas médias: " + res.medias);
+            lblM.getStyleClass().add("status-pending");
+            Label lblFracas = new Label("• Senhas fracas: " + res.fracas);
+            lblFracas.getStyleClass().add("status-disconnected");
+            Label lblRepetidas = new Label("• Senhas duplicadas / repetidas: " + res.repetidas);
+            lblRepetidas.getStyleClass().add("status-disconnected");
 
-                relatorio.getChildren().addAll(lblTotal, lblMF, lblF, lblM, lblFracas, lblRepetidas);
-            });
-        }).start();
+            relatorio.getChildren().addAll(lblTotal, lblMF, lblF, lblM, lblFracas, lblRepetidas);
+        }));
 
         Scene cena = new Scene(layout, 420, 360);
         ThemeManager.applyTheme(cena);
