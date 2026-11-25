@@ -6,9 +6,10 @@
 
 ## 1. Etapas de Implementação
 
-### Etapa 0 — Encerramento da FASE 3.10.4.1.1 (2026-11-24)
-- **Concluído no host e no Raspberry Pi Pico real (`/dev/ttyACM0`, `da721884...uf2`)**: Gates A, B (`NK`/`IK`/`HMAC-DRBG`), C, D, E, G e I (experimental) **APROVADOS**. **`GATE F — APROVADO PARA CONSOLIDAÇÃO DO PROTOCOLO NO MODELO DE AMEAÇAS DEFINIDO`** após validação de `verify_slot_erased()` (`F-01`), guarda `ST_CRITICAL_FAIL` (`F-02`) e `PHYS_HELD` (`F-03`), `GEN=4` pós-gravação e `auth-ok` via `BOOTSEL`. `Gates H` e `J` com arquitetura e modelo de ameaças aprovados (`DEC-OWNER-05` a `DEC-OWNER-09`).
-- **Próxima fase (aguardando autorização)**: **FASE 3.10.4.1.2** (3.10.4.1.2-A firmware definitivo `firmware/pico/`, 3.10.4.1.2-B provisionamento/allowlist/revogação, 3.10.4.1.2-C cliente C isolado, 3.10.4.1.2-D validação ponta-a-ponta isolada). Integração ao cofre V2, IPC e JavaFX na **FASE 3.10.4.1.3**.
+### Etapa 0 — Encerramento da FASE 3.10.4.1.1 e Início da FASE 3.10.4.1.2-A (2026-11-25)
+- **Checkpoint local criado**: commit `9833526931f4d7d4b58fb207afad86f808e30905` (`feat(experiments): validate RP2040 Noise IK and persistent DRBG prototype`).
+- **FASE 3.10.4.1.2-A concluída**: Firmware definitivo candidato consolidado em `firmware/pico/` (`PICO_BOARD=pico`, `CANDIDATE` fail-closed + `CANDIDATE_TEST_SYNTH`), com `pico_drbg`, `pico_persist` (magic `"PKC2"` + `verify_slot_erased`), `pico_rosc`, `pico_led` (`GPIO 25`), `bootsel_btn`, `pico_rng_bridge` e máquina de estados/framing formal (`pico_protocol.*`). Ver [phase-3.10.4.1.2-a-firmware-implementation.md](file:///home/vini/Gerenciador%20de%20Senhas%20Completo/docs/phase-3.10.4.1.2-a-firmware-implementation.md).
+- **Próxima etapa (aguardando autorização)**: **FASE 3.10.4.1.2-B** (provisionamento definitivo, allowlist multi-host, cadastro, revogação, reset e políticas de recuperação).
 
 ### Etapa 1 — Firmware Pico W e Simulador (`firmware/pico-w/`, `tests/pico_w_v2_simulator.py`)
 - Implementar identidade independente `(S_dev, P_dev)`, comando `PUBKEY` e handshake estrito `Noise_NK_25519_ChaChaPoly_SHA256` (`NK_MSG1` → `NK_MSG2`).
