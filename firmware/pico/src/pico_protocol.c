@@ -2,6 +2,7 @@
 #include "pico_drbg.h"
 #include <noise/protocol.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int hex_val(char c) {
@@ -9,6 +10,17 @@ static int hex_val(char c) {
     if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
     if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
     return -1;
+}
+
+static int decode_hex_exact(const char *hex, uint8_t *out, size_t nbytes) {
+    if (!hex || strlen(hex) != nbytes * 2u) return -1;
+    for (size_t i = 0; i < nbytes; i++) {
+        int hi = hex_val(hex[i * 2u]);
+        int lo = hex_val(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
 }
 
 bool pico_proto_can_transition(pico_fw_state_t from, pico_fw_state_t to) {
@@ -24,7 +36,8 @@ bool pico_proto_can_transition(pico_fw_state_t from, pico_fw_state_t to) {
         case FW_ST_HANDSHAKE:
             return (to == FW_ST_SESSION_AUTH || to == FW_ST_ERROR || to == FW_ST_CRITICAL_FAIL);
         case FW_ST_SESSION_AUTH:
-            return (to == FW_ST_WAIT_PHYS_CONFIRM || to == FW_ST_ERROR || to == FW_ST_CRITICAL_FAIL);
+            return (to == FW_ST_WAIT_PHYS_CONFIRM || to == FW_ST_OP_AUTHORIZED ||
+                    to == FW_ST_ERROR || to == FW_ST_CRITICAL_FAIL);
         case FW_ST_WAIT_PHYS_CONFIRM:
             return (to == FW_ST_OP_AUTHORIZED || to == FW_ST_ERROR || to == FW_ST_CRITICAL_FAIL);
         case FW_ST_OP_AUTHORIZED:
@@ -34,7 +47,7 @@ bool pico_proto_can_transition(pico_fw_state_t from, pico_fw_state_t to) {
         case FW_ST_ERROR:
             return (to == FW_ST_READY || to == FW_ST_UNPROVISIONED || to == FW_ST_CRITICAL_FAIL);
         case FW_ST_CRITICAL_FAIL:
-            return false; /* Terminal até reinicialização ou reset explícito */
+            return false;
     }
     return false;
 }
@@ -53,8 +66,6 @@ int pico_frame_parse(const char *line, char type_out[16],
     if (!line || !type_out || !payload_out || !len_out) return -1;
     size_t slen = strlen(line);
     if (slen < 22u || slen > PICO_PROTO_MAX_LINE) return -1;
-
-    /* Formato estrito: PICOV02M:01:<TYPE>:<4HEX>:<HEX> */
     if (strncmp(line, PICO_PROTO_MAGIC ":" PICO_PROTO_VER ":", 12u) != 0) return -1;
 
     const char *p = line + 12u;
@@ -75,9 +86,7 @@ int pico_frame_parse(const char *line, char type_out[16],
     if (expected_len > cap) return -1;
 
     const char *hex_str = len_str + 5;
-    size_t hex_chars = strlen(hex_str);
-    if (hex_chars != expected_len * 2u) return -1;
-
+    if (strlen(hex_str) != expected_len * 2u) return -1;
     for (size_t i = 0; i < expected_len; i++) {
         int hi = hex_val(hex_str[i * 2u]);
         int lo = hex_val(hex_str[i * 2u + 1u]);
@@ -132,14 +141,43 @@ static void fail_and_reset(pico_proto_ctx_t *ctx, const char *err_code) {
     pico_proto_transition(ctx, ctx->base_state);
 }
 
+static void send_encrypted_resp(pico_proto_ctx_t *ctx, NoiseCipherState *send_c,
+                                const uint8_t *plain, size_t plen) {
+    uint8_t buf[PICO_PROTO_MAX_PAYLOAD];
+    if (plen + 16u > sizeof(buf)) {
+        pico_proto_send_frame(ctx, "ERR", (const uint8_t *)"RESP_TOO_BIG", 12u);
+        return;
+    }
+    memcpy(buf, plain, plen);
+    NoiseBuffer mbuf;
+    noise_buffer_set_inout(mbuf, buf, plen, sizeof(buf));
+    if (noise_cipherstate_encrypt(send_c, &mbuf) == NOISE_ERROR_NONE) {
+        pico_proto_send_frame(ctx, "TR_RESP", mbuf.data, mbuf.size);
+    } else {
+        pico_proto_send_frame(ctx, "ERR", (const uint8_t *)"ENC_FAIL", 8u);
+    }
+    pico_secure_wipe(buf, sizeof(buf));
+}
+
+static const char *al_err_str(pico_al_err_t e) {
+    switch (e) {
+        case AL_ERR_FULL: return "ALLOWLIST_FULL";
+        case AL_ERR_DUPLICATE: return "DUPLICATE_HOST";
+        case AL_ERR_NOT_FOUND: return "HOST_NOT_FOUND";
+        case AL_ERR_LAST_ADMIN: return "LAST_ADMIN";
+        case AL_ERR_INVALID_STATE: return "INVALID_HOST_STATE";
+        case AL_ERR_PERSIST: return "PERSIST_FAIL";
+        default: return "BAD_PARAM";
+    }
+}
+
 void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
     if (!ctx || !ctx->ops || !line) return;
 
     if (ctx->base_state != FW_ST_READY || !ctx->ops->is_rng_ready ||
         !ctx->ops->is_rng_ready(ctx->ops->user)) {
-        pico_proto_send_frame(ctx, "ERR",
-                              (const uint8_t *)(ctx->base_state == FW_ST_CRITICAL_FAIL ? "CRITICAL_FAIL" : "NOT_PROVISIONED"),
-                              (ctx->base_state == FW_ST_CRITICAL_FAIL ? 13u : 15u));
+        const char *ec = (ctx->base_state == FW_ST_CRITICAL_FAIL) ? "CRITICAL_FAIL" : "NOT_PROVISIONED";
+        pico_proto_send_frame(ctx, "ERR", (const uint8_t *)ec, strlen(ec));
         return;
     }
 
@@ -175,8 +213,7 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
         return;
     }
     noise_handshakestate_set_prologue(hs, PICO_PROTO_PROLOGUE, strlen(PICO_PROTO_PROLOGUE));
-    NoiseDHState *s_dh = noise_handshakestate_get_local_keypair_dh(hs);
-    noise_dhstate_set_keypair_private(s_dh, dev_priv, sizeof(dev_priv));
+    noise_dhstate_set_keypair_private(noise_handshakestate_get_local_keypair_dh(hs), dev_priv, sizeof(dev_priv));
     pico_secure_wipe(dev_priv, sizeof(dev_priv));
     noise_handshakestate_start(hs);
 
@@ -196,14 +233,22 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
 
     uint8_t host_pub[32];
     NoiseDHState *rs_dh = noise_handshakestate_get_remote_public_key_dh(hs);
-    if (!rs_dh || noise_dhstate_get_public_key(rs_dh, host_pub, 32) != NOISE_ERROR_NONE ||
-        !ctx->ops->is_host_allowed || !ctx->ops->is_host_allowed(ctx->ops->user, host_pub)) {
+    const pico_host_entry_t *entry = NULL;
+    if (rs_dh && noise_dhstate_get_public_key(rs_dh, host_pub, 32) == NOISE_ERROR_NONE &&
+        ctx->ops->lookup_host) {
+        entry = ctx->ops->lookup_host(ctx->ops->user, host_pub);
+    }
+    pico_secure_wipe(host_pub, sizeof(host_pub));
+
+    if (!entry || (entry->status != HOST_ST_ACTIVE && entry->status != HOST_ST_PENDING_POP)) {
         noise_handshakestate_free(hs);
-        pico_secure_wipe(host_pub, sizeof(host_pub));
         fail_and_reset(ctx, "UNAUTH_HOST");
         return;
     }
-    pico_secure_wipe(host_pub, sizeof(host_pub));
+
+    uint32_t caller_id = entry->host_id;
+    uint8_t caller_role = entry->role;
+    uint8_t caller_status = entry->status;
 
     if (!pico_proto_transition(ctx, FW_ST_SESSION_AUTH)) {
         noise_handshakestate_free(hs);
@@ -248,18 +293,116 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
 
     noise_buffer_set_inout(mbuf, tr_req, tr_req_len, sizeof(tr_req));
     if (noise_cipherstate_decrypt(recv_c, &mbuf) != NOISE_ERROR_NONE ||
-        mbuf.size != 7u || memcmp(mbuf.data, "GET_KHW", 7u) != 0) {
+        mbuf.size == 0u || mbuf.size >= PICO_PROTO_MAX_PAYLOAD - 1u) {
         noise_cipherstate_free(send_c);
         noise_cipherstate_free(recv_c);
         pico_secure_wipe(tr_req, sizeof(tr_req));
         fail_and_reset(ctx, "INVALID_OP");
         return;
     }
+    char op[PICO_PROTO_MAX_PAYLOAD];
+    memcpy(op, mbuf.data, mbuf.size);
+    op[mbuf.size] = '\0';
     pico_secure_wipe(tr_req, sizeof(tr_req));
+
+    /* Matriz de autorização: PENDING_POP só pode executar CONFIRM_POP */
+    if (caller_status == HOST_ST_PENDING_POP) {
+        if (strcmp(op, "CONFIRM_POP") != 0) {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            pico_secure_wipe(op, sizeof(op));
+            fail_and_reset(ctx, "POP_REQUIRED");
+            return;
+        }
+        pico_al_err_t perr = ctx->ops->confirm_host_pop ? ctx->ops->confirm_host_pop(ctx->ops->user, caller_id) : AL_ERR_PERSIST;
+        if (perr == AL_OK) {
+            pico_proto_transition(ctx, FW_ST_OP_AUTHORIZED);
+            send_encrypted_resp(ctx, send_c, (const uint8_t *)"POP_OK", 6u);
+            pico_proto_transition(ctx, FW_ST_SESSION_CLOSING);
+            pico_proto_transition(ctx, ctx->base_state);
+        } else {
+            fail_and_reset(ctx, al_err_str(perr));
+        }
+        noise_cipherstate_free(send_c);
+        noise_cipherstate_free(recv_c);
+        pico_secure_wipe(op, sizeof(op));
+        return;
+    }
+
+    /* Operação de leitura sem segredo nem mutação: HOST_LIST */
+    if (strcmp(op, "HOST_LIST") == 0) {
+        char list_buf[180];
+        int ln = ctx->ops->format_host_list
+                 ? ctx->ops->format_host_list(ctx->ops->user, caller_id, caller_role, list_buf, sizeof(list_buf))
+                 : -1;
+        if (ln > 0) {
+            pico_proto_transition(ctx, FW_ST_OP_AUTHORIZED);
+            send_encrypted_resp(ctx, send_c, (const uint8_t *)list_buf, (size_t)ln);
+            pico_proto_transition(ctx, FW_ST_SESSION_CLOSING);
+            pico_proto_transition(ctx, ctx->base_state);
+        } else {
+            fail_and_reset(ctx, "LIST_FAIL");
+        }
+        noise_cipherstate_free(send_c);
+        noise_cipherstate_free(recv_c);
+        pico_secure_wipe(op, sizeof(op));
+        return;
+    }
+
+    /* Operações sensíveis / administrativas: exigem validação prévia + confirmação física BOOTSEL */
+    bool is_get_khw = (strcmp(op, "GET_KHW") == 0);
+    bool is_host_add = (strncmp(op, "HOST_ADD:", 9) == 0);
+    bool is_host_rev = (strncmp(op, "HOST_REVOKE:", 12) == 0);
+
+    if (!is_get_khw && !is_host_add && !is_host_rev) {
+        noise_cipherstate_free(send_c);
+        noise_cipherstate_free(recv_c);
+        pico_secure_wipe(op, sizeof(op));
+        fail_and_reset(ctx, "INVALID_OP");
+        return;
+    }
+
+    if ((is_host_add || is_host_rev) && caller_role != HOST_ROLE_ADMIN) {
+        noise_cipherstate_free(send_c);
+        noise_cipherstate_free(recv_c);
+        pico_secure_wipe(op, sizeof(op));
+        fail_and_reset(ctx, "FORBIDDEN");
+        return;
+    }
+
+    uint8_t add_role = 0;
+    uint8_t add_pub[32];
+    uint32_t rev_id = 0;
+    if (is_host_add) {
+        /* Formato: HOST_ADD:<1|2>:<64hex> */
+        if (strlen(op) != 9u + 2u + 64u || (op[9] != '1' && op[9] != '2') || op[10] != ':' ||
+            decode_hex_exact(op + 11, add_pub, 32u) != 0) {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            pico_secure_wipe(op, sizeof(op));
+            pico_secure_wipe(add_pub, sizeof(add_pub));
+            fail_and_reset(ctx, "BAD_ADD_PARAM");
+            return;
+        }
+        add_role = (uint8_t)(op[9] - '0');
+    } else if (is_host_rev) {
+        char *endp = NULL;
+        unsigned long v = strtoul(op + 12, &endp, 10);
+        if (op[12] == '\0' || !endp || *endp != '\0' || v == 0ul || v > 0xFFFFFFFFul) {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            pico_secure_wipe(op, sizeof(op));
+            fail_and_reset(ctx, "BAD_REVOKE_PARAM");
+            return;
+        }
+        rev_id = (uint32_t)v;
+    }
+    pico_secure_wipe(op, sizeof(op));
 
     if (!pico_proto_transition(ctx, FW_ST_WAIT_PHYS_CONFIRM)) {
         noise_cipherstate_free(send_c);
         noise_cipherstate_free(recv_c);
+        pico_secure_wipe(add_pub, sizeof(add_pub));
         fail_and_reset(ctx, "BAD_STATE");
         return;
     }
@@ -270,39 +413,63 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
     if (pstat != PROTO_PHYS_OK) {
         noise_cipherstate_free(send_c);
         noise_cipherstate_free(recv_c);
-        if (pstat == PROTO_PHYS_HELD) {
-            fail_and_reset(ctx, "PHYS_HELD");
-        } else if (pstat == PROTO_PHYS_DISCONNECTED) {
-            fail_and_reset(ctx, NULL);
-        } else {
-            fail_and_reset(ctx, "PHYS_TIMEOUT");
-        }
+        pico_secure_wipe(add_pub, sizeof(add_pub));
+        if (pstat == PROTO_PHYS_HELD) fail_and_reset(ctx, "PHYS_HELD");
+        else if (pstat == PROTO_PHYS_DISCONNECTED) fail_and_reset(ctx, NULL);
+        else fail_and_reset(ctx, "PHYS_TIMEOUT");
         return;
     }
 
     if (!pico_proto_transition(ctx, FW_ST_OP_AUTHORIZED)) {
         noise_cipherstate_free(send_c);
         noise_cipherstate_free(recv_c);
+        pico_secure_wipe(add_pub, sizeof(add_pub));
         fail_and_reset(ctx, "BAD_STATE");
         return;
     }
 
-    uint8_t out_ct[64];
-    if (!ctx->ops->get_khw || ctx->ops->get_khw(ctx->ops->user, out_ct) != 0) {
-        pico_secure_wipe(out_ct, sizeof(out_ct));
-        noise_cipherstate_free(send_c);
-        noise_cipherstate_free(recv_c);
-        fail_and_reset(ctx, "KHW_UNAVAILABLE");
-        return;
+    if (is_get_khw) {
+        uint8_t khw[32];
+        if (!ctx->ops->get_khw || ctx->ops->get_khw(ctx->ops->user, khw) != 0) {
+            pico_secure_wipe(khw, sizeof(khw));
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            fail_and_reset(ctx, "KHW_DISABLED_PHASE_B");
+            return;
+        }
+        send_encrypted_resp(ctx, send_c, khw, 32u);
+        pico_secure_wipe(khw, sizeof(khw));
+    } else if (is_host_add) {
+        uint32_t new_id = 0;
+        pico_al_err_t aerr = ctx->ops->add_host_pending
+                             ? ctx->ops->add_host_pending(ctx->ops->user, add_role, add_pub, &new_id)
+                             : AL_ERR_PERSIST;
+        pico_secure_wipe(add_pub, sizeof(add_pub));
+        if (aerr == AL_OK) {
+            char resp[48];
+            int rn = snprintf(resp, sizeof(resp), "ADDED:%lu:PENDING_POP", (unsigned long)new_id);
+            send_encrypted_resp(ctx, send_c, (const uint8_t *)resp, (size_t)rn);
+        } else {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            fail_and_reset(ctx, al_err_str(aerr));
+            return;
+        }
+    } else if (is_host_rev) {
+        pico_al_err_t rerr = ctx->ops->revoke_host
+                             ? ctx->ops->revoke_host(ctx->ops->user, rev_id)
+                             : AL_ERR_PERSIST;
+        if (rerr == AL_OK) {
+            char resp[32];
+            int rn = snprintf(resp, sizeof(resp), "REVOKED:%lu", (unsigned long)rev_id);
+            send_encrypted_resp(ctx, send_c, (const uint8_t *)resp, (size_t)rn);
+        } else {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            fail_and_reset(ctx, al_err_str(rerr));
+            return;
+        }
     }
-
-    noise_buffer_set_inout(mbuf, out_ct, 32u, sizeof(out_ct));
-    if (noise_cipherstate_encrypt(send_c, &mbuf) == NOISE_ERROR_NONE) {
-        pico_proto_send_frame(ctx, "TR_RESP", mbuf.data, mbuf.size);
-    } else {
-        pico_proto_send_frame(ctx, "ERR", (const uint8_t *)"ENC_FAIL", 8u);
-    }
-    pico_secure_wipe(out_ct, sizeof(out_ct));
 
     noise_cipherstate_free(send_c);
     noise_cipherstate_free(recv_c);

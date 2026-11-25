@@ -14,5 +14,6 @@ typedef enum {
 bool bootsel_read_raw(void);
 bool bootsel_is_pressed_debounced(void);
 bootsel_result_t bootsel_wait_physical_confirmation(uint32_t timeout_ms);
+bootsel_result_t bootsel_wait_reinforced_reset(uint32_t timeout_ms);
 
 #endif

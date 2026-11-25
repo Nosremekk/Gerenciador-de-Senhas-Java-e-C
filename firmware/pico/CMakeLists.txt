@@ -99,6 +99,7 @@ add_executable(${TARGET_NAME}
     src/main.c
     src/pico_protocol.c
     src/pico_persist.c
+    src/pico_allowlist.c
     src/pico_led.c
     src/bootsel_btn.c
     src/crypto_selftest.c

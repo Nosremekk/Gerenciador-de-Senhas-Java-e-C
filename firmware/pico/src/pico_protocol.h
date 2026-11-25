@@ -1,6 +1,8 @@
 #ifndef PICO_PROTOCOL_H
 #define PICO_PROTOCOL_H
 
+#include "pico_persist.h"
+#include "pico_allowlist.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -37,7 +39,11 @@ typedef struct {
     void *user;
     bool (*is_rng_ready)(void *user);
     int (*get_dev_priv)(void *user, uint8_t out_priv[32]);
-    bool (*is_host_allowed)(void *user, const uint8_t host_pub[32]);
+    const pico_host_entry_t *(*lookup_host)(void *user, const uint8_t host_pub[32]);
+    pico_al_err_t (*add_host_pending)(void *user, uint8_t role, const uint8_t pub[32], uint32_t *out_id);
+    pico_al_err_t (*confirm_host_pop)(void *user, uint32_t host_id);
+    pico_al_err_t (*revoke_host)(void *user, uint32_t host_id);
+    int (*format_host_list)(void *user, uint32_t caller_id, uint8_t caller_role, char *out, size_t cap);
     int (*get_khw)(void *user, uint8_t out_khw[32]);
     pico_phys_status_t (*wait_phys_confirm)(void *user, uint32_t timeout_ms);
     int (*read_line)(void *user, char *buf, size_t cap, uint32_t timeout_ms);

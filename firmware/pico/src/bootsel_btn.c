@@ -41,12 +41,9 @@ bool bootsel_is_pressed_debounced(void) {
     return bootsel_read_raw();
 }
 
-bootsel_result_t bootsel_wait_physical_confirmation(uint32_t timeout_ms) {
-    if (bootsel_read_raw()) {
-        return BOOTSEL_ERR_HELD_ON_START;
-    }
+static bootsel_result_t wait_single_cycle_until(absolute_time_t deadline) {
+    if (bootsel_read_raw()) return BOOTSEL_ERR_HELD_ON_START;
 
-    absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
     bool pressed_confirmed = false;
     uint32_t stable_ms = 0;
     uint32_t blink_acc = 0;
@@ -101,4 +98,28 @@ bootsel_result_t bootsel_wait_physical_confirmation(uint32_t timeout_ms) {
 
     pico_led_set_raw(false);
     return BOOTSEL_ERR_TIMEOUT;
+}
+
+bootsel_result_t bootsel_wait_physical_confirmation(uint32_t timeout_ms) {
+    return wait_single_cycle_until(make_timeout_time_ms(timeout_ms));
+}
+
+/*
+ * Confirmação física reforçada para Factory Reset:
+ * exige 2 ciclos distintos de pressionamento + soltura dentro da janela total.
+ */
+bootsel_result_t bootsel_wait_reinforced_reset(uint32_t timeout_ms) {
+    absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
+    bootsel_result_t r1 = wait_single_cycle_until(deadline);
+    if (r1 != BOOTSEL_OK) return r1;
+
+    /* Sinaliza transição para a 2ª confirmação com 3 piscadas rápidas */
+    for (int i = 0; i < 3; i++) {
+        pico_led_set_raw(true);
+        sleep_ms(50);
+        pico_led_set_raw(false);
+        sleep_ms(50);
+    }
+
+    return wait_single_cycle_until(deadline);
 }
