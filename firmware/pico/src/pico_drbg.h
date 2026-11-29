@@ -35,6 +35,16 @@ void pico_hmac_sha256(const uint8_t *key, size_t key_len,
                       const uint8_t *d3, size_t d3_len,
                       uint8_t out[32]);
 
+#define PICO_KHW_DERIVE_CTX "PICOV02M/v1/khw-vault-factor"
+
+/* Deriva K_hw específico por cofre via HKDF-SHA256 (RFC 5869):
+   IKM = khw_root (32B), Salt = vault_salt (32B),
+   Info = "PICOV02M/v1/khw-vault-factor" (28B) || 0x10 (1B) || vault_uuid (16B). */
+pico_drbg_err_t pico_khw_derive_vault_factor(const uint8_t khw_root[32],
+                                             const uint8_t vault_uuid[16],
+                                             const uint8_t vault_salt[32],
+                                             uint8_t out_khw[32]);
+
 pico_drbg_err_t pico_drbg_instantiate(pico_drbg_t *ctx,
                                       const uint8_t *entropy, size_t entropy_len,
                                       const uint8_t *nonce, size_t nonce_len,

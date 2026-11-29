@@ -350,7 +350,7 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
     }
 
     /* Operações sensíveis / administrativas: exigem validação prévia + confirmação física BOOTSEL */
-    bool is_get_khw = (strcmp(op, "GET_KHW") == 0);
+    bool is_get_khw = (strncmp(op, "GET_KHW:", 8) == 0);
     bool is_host_add = (strncmp(op, "HOST_ADD:", 9) == 0);
     bool is_host_rev = (strncmp(op, "HOST_REVOKE:", 12) == 0);
 
@@ -373,7 +373,36 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
     uint8_t add_role = 0;
     uint8_t add_pub[32];
     uint32_t rev_id = 0;
-    if (is_host_add) {
+    uint8_t req_uuid[16];
+    uint8_t req_salt[32];
+    if (is_get_khw) {
+        /* Formato exato: GET_KHW:<32hex_vault_uuid>:<64hex_vault_salt> (105 chars) */
+        if (strlen(op) != 8u + 32u + 1u + 64u || op[40] != ':') {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            pico_secure_wipe(op, sizeof(op));
+            fail_and_reset(ctx, "BAD_KHW_PARAM");
+            return;
+        }
+        char uuid_hex[33];
+        memcpy(uuid_hex, op + 8, 32u);
+        uuid_hex[32] = '\0';
+        int urc = decode_hex_exact(uuid_hex, req_uuid, 16u);
+        int src = decode_hex_exact(op + 41, req_salt, 32u);
+        pico_secure_wipe(uuid_hex, sizeof(uuid_hex));
+        uint8_t uacc = 0u, sacc = 0u;
+        for (size_t i = 0; i < 16u; i++) uacc |= req_uuid[i];
+        for (size_t i = 0; i < 32u; i++) sacc |= req_salt[i];
+        if (urc != 0 || src != 0 || uacc == 0u || sacc == 0u) {
+            noise_cipherstate_free(send_c);
+            noise_cipherstate_free(recv_c);
+            pico_secure_wipe(op, sizeof(op));
+            pico_secure_wipe(req_uuid, sizeof(req_uuid));
+            pico_secure_wipe(req_salt, sizeof(req_salt));
+            fail_and_reset(ctx, "BAD_KHW_PARAM");
+            return;
+        }
+    } else if (is_host_add) {
         /* Formato: HOST_ADD:<1|2>:<64hex> */
         if (strlen(op) != 9u + 2u + 64u || (op[9] != '1' && op[9] != '2') || op[10] != ':' ||
             decode_hex_exact(op + 11, add_pub, 32u) != 0) {
@@ -430,7 +459,10 @@ void pico_proto_handle_msg1(pico_proto_ctx_t *ctx, const char *line) {
 
     if (is_get_khw) {
         uint8_t khw[32];
-        if (!ctx->ops->get_khw || ctx->ops->get_khw(ctx->ops->user, khw) != 0) {
+        int krc = ctx->ops->get_khw ? ctx->ops->get_khw(ctx->ops->user, req_uuid, req_salt, khw) : -1;
+        pico_secure_wipe(req_uuid, sizeof(req_uuid));
+        pico_secure_wipe(req_salt, sizeof(req_salt));
+        if (krc != 0) {
             pico_secure_wipe(khw, sizeof(khw));
             noise_cipherstate_free(send_c);
             noise_cipherstate_free(recv_c);

@@ -55,6 +55,8 @@ int main(int argc, char **argv) {
     const char *pin = "pico";
     const char *role_s = NULL;
     const char *pub_hex = NULL;
+    const char *uuid_hex = "00112233445566778899aabbccddeeff";
+    const char *salt_hex = "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
     uint32_t target_id = 0u;
     const char *cmd = NULL;
 
@@ -65,6 +67,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) pin = argv[++i];
         else if (strcmp(argv[i], "--role") == 0 && i + 1 < argc) role_s = argv[++i];
         else if (strcmp(argv[i], "--pub-hex") == 0 && i + 1 < argc) pub_hex = argv[++i];
+        else if (strcmp(argv[i], "--uuid") == 0 && i + 1 < argc) uuid_hex = argv[++i];
+        else if (strcmp(argv[i], "--salt") == 0 && i + 1 < argc) salt_hex = argv[++i];
         else if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) target_id = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (argv[i][0] != '-') cmd = argv[i];
         else {
@@ -176,16 +180,21 @@ int main(int argc, char **argv) {
         err = pico_c_host_revoke(c, id_dir, host, pin, target_id);
         if (err == PICO_C_OK) printf("[REVOKED] id=%u\n", target_id);
     } else if (strcmp(cmd, "get-khw-test") == 0) {
-        uint8_t khw[32];
-        err = pico_c_get_khw_test(c, id_dir, host, pin, khw);
-        if (err == PICO_C_OK) {
-            uint8_t digest[crypto_hash_sha256_BYTES];
-            crypto_hash_sha256(digest, khw, sizeof(khw));
-            pico_c_memzero(khw, sizeof(khw));
-            char dhex[17];
-            pico_c_hex_encode(digest, 8u, dhex);
-            pico_c_memzero(digest, sizeof(digest));
-            printf("[KHW_TEST_OK] 32 bytes recebidos, sha256_prefix=%s\n", dhex);
+        uint8_t vuuid[16], vsalt[32], khw[32];
+        if (pico_c_hex_decode(uuid_hex, vuuid, 16u) != 0 ||
+            pico_c_hex_decode(salt_hex, vsalt, 32u) != 0) {
+            err = PICO_C_ERR_BAD_PARAM;
+        } else {
+            err = pico_c_get_khw_test(c, id_dir, host, pin, vuuid, vsalt, khw);
+            if (err == PICO_C_OK) {
+                uint8_t digest[crypto_hash_sha256_BYTES];
+                crypto_hash_sha256(digest, khw, sizeof(khw));
+                pico_c_memzero(khw, sizeof(khw));
+                char dhex[17];
+                pico_c_hex_encode(digest, 8u, dhex);
+                pico_c_memzero(digest, sizeof(digest));
+                printf("[KHW_TEST_OK] 32 bytes recebidos, sha256_prefix=%s\n", dhex);
+            }
         }
     } else if (strcmp(cmd, "factory-reset-test") == 0) {
         err = pico_c_factory_reset_test(c);

@@ -24,15 +24,6 @@ static pico_cfg_record_t g_cfg_rec;
 static uint32_t g_boot_ratchet_us = 0u;
 static pico_proto_ctx_t g_proto_ctx;
 
-#if defined(PROFILE_CANDIDATE_TEST_SYNTH) && (PROFILE_CANDIDATE_TEST_SYNTH == 1)
-static const uint8_t SYNTH_KHW[32] = {
-    0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
-    0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
-    0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33,
-    0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33
-};
-#endif
-
 static int rp2040_flash_read(void *ctx, uint32_t offset, uint8_t *buf, size_t len) {
     (void)ctx;
     if (offset + len > PICO_FLASH_TOTAL_BYTES) return -1;
@@ -178,12 +169,13 @@ static int ops_format_host_list(void *u, uint32_t caller_id, uint8_t caller_role
     }
     return (int)pos;
 }
-static int ops_get_khw(void *u, uint8_t o[32]) {
+static int ops_get_khw(void *u, const uint8_t vault_uuid[16], const uint8_t vault_salt[32], uint8_t o[32]) {
     (void)u;
 #if defined(PROFILE_CANDIDATE_TEST_SYNTH) && (PROFILE_CANDIDATE_TEST_SYNTH == 1)
-    memcpy(o, SYNTH_KHW, 32u);
-    return 0;
+    return (pico_khw_derive_vault_factor(g_cfg_rec.khw_root, vault_uuid, vault_salt, o) == PICO_DRBG_OK) ? 0 : -1;
 #else
+    (void)vault_uuid;
+    (void)vault_salt;
     (void)o;
     return -1;
 #endif

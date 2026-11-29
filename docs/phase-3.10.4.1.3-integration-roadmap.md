@@ -1,0 +1,32 @@
+# Plano de Integração — FASE 3.10.4.1.3 (Backend C, Cofre V2, IPC e JavaFX)
+
+**Pré-requisito:** Aprovação formal do encerramento da Fase 3.10.4.1.2.  
+**Estado:** Proposta estruturada para execução incremental após autorização.
+
+---
+
+## 1. Mapeamento entre `core/hardware_v2/` e `clients/pico_c/`
+
+| Componente Atual (`core/hardware_v2/`) | Equivalente Candidato (`clients/pico_c/`) | Adaptação Necessária na Integração |
+|---|---|---|
+| `hardware_v2_probe_version(port, timeout, &ver)` | `pico_c_get_info(client, &info)` | Reconhecer `PICOV02M:01` como V2.1 (`CANDIDATE_V2`) e rejeitar downgrade silencioso de cofres migrados. |
+| `hardware_v2_perform_session(port, k_auth, salt, uuid, timeout, out_khw)` | `pico_c_authenticate_ping` + `pico_c_get_khw(client, id_dir, host, pin, uuid, salt, out_khw)` | Substituir `k_auth=NULL` por pinning explícito de `P_dev` + identidade X25519 local + presença física `BOOTSEL` (`10s`). |
+| `serial_transport_v2.c` / `protocol_v2.c` | `pico_c_transport.c` / `pico_c_framing.c` | Manter legado isolado apenas para fluxo explícito de migração V2 -> V2.1. |
+| Sem equivalente | `pico_c_provision`, `pico_c_host_add`, `pico_c_confirm_pop`, `pico_c_host_list`, `pico_c_host_revoke`, `pico_c_factory_reset` | Expor operações administrativas no serviço V2 e IPC sob confirmação física. |
+
+---
+
+## 2. Etapas Incrementais Propostas
+
+- **3.10.4.1.3-A — Integração do cliente C ao backend de hardware**:
+  - Integrar `clients/pico_c/` ao `core/Makefile` (linkando `Noise-C` e `libsodium`), habilitar `GET_KHW` no perfil `CANDIDATE` e adaptar `hardware_v2.c` para despachar `PICOV02M:01` sem quebrar testes unitários existentes.
+- **3.10.4.1.3-B — Integração criptográfica e compatibilidade do cofre V2**:
+  - Vincular `P_dev` ao cofre V2 (extensão/metadado autenticado sem quebrar `Slot 1` BIP-39) e validar `key_wrapping_derive_kek_slot0()` com o `K_hw` derivado por cofre.
+- **3.10.4.1.3-C — Recuperação, reprovisionamento e migração**:
+  - Implementar fluxo explícito `Slot 1 (BIP-39)` -> novo `P_dev` / `K_hw`, além de migração assistida de cofres V2 legados (`PICOV02` -> `PICOV02M`) com bloqueio definitivo de downgrade após confirmação.
+- **3.10.4.1.3-D — Integração IPC**:
+  - Expor no `ipc_v2.c` os estados de presença física (`WAIT_BOOTSEL`, `PHYS_TIMEOUT`, `PHYS_HELD`), fingerprint `P_dev` e gerenciamento de hosts (sem trafegar `S_dev`, `host_priv` ou `K_hw` pelo IPC).
+- **3.10.4.1.3-E — Integração JavaFX**:
+  - Adicionar telas/diálogos para pareamento inicial, instrução visual de pressionar `BOOTSEL`, gerenciamento da allowlist multi-host e fluxo de recuperação.
+- **3.10.4.1.3-F — Testes do sistema integrado**:
+  - Suíte completa (`ASan`/`UBSan`, `mvn test package`, simulador PTY + testes físicos ponta a ponta no Pico).

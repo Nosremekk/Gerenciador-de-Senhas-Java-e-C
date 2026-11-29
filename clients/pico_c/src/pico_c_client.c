@@ -78,6 +78,7 @@ static pico_c_err_t map_device_err(const char *msg) {
     if (strcmp(msg, "NOT_PROVISIONED") == 0) return PICO_C_ERR_NOT_PROVISIONED;
     if (strcmp(msg, "ALREADY_PROVISIONED") == 0) return PICO_C_ERR_ALREADY_PROVISIONED;
     if (strcmp(msg, "KHW_DISABLED_PHASE_B") == 0) return PICO_C_ERR_KHW_DISABLED;
+    if (strcmp(msg, "BAD_KHW_PARAM") == 0) return PICO_C_ERR_BAD_PARAM;
     return PICO_C_ERR_DEVICE_ERR;
 }
 
@@ -455,6 +456,13 @@ pico_c_err_t pico_c_provision(pico_c_client_t *client,
         return (strcmp(info.fw_state, "READY") == 0) ? PICO_C_ERR_ALREADY_PROVISIONED : PICO_C_ERR_STATE;
     }
 
+    uint8_t existing_pin[32];
+    pico_c_err_t pin_chk = pico_c_pin_load(identity_dir, pin_alias, existing_pin);
+    pico_c_memzero(existing_pin, sizeof(existing_pin));
+    if (pin_chk == PICO_C_OK) {
+        return PICO_C_ERR_PIN_MISMATCH;
+    }
+
     uint8_t host_pub[32];
     err = pico_c_identity_generate_and_save(identity_dir, host_name, host_pub);
     if (err != PICO_C_OK) return err;
@@ -632,12 +640,25 @@ pico_c_err_t pico_c_get_khw_test(pico_c_client_t *client,
                                  const char *identity_dir,
                                  const char *host_name,
                                  const char *pin_alias,
+                                 const uint8_t vault_uuid[PICO_C_UUID_BYTES],
+                                 const uint8_t vault_salt[PICO_C_SALT_BYTES],
                                  uint8_t out_khw[PICO_C_KEY_BYTES]) {
-    if (!out_khw) return PICO_C_ERR_BAD_PARAM;
+    if (!vault_uuid || !vault_salt || !out_khw ||
+        pico_c_is_all_zero(vault_uuid, PICO_C_UUID_BYTES) ||
+        pico_c_is_all_zero(vault_salt, PICO_C_SALT_BYTES)) {
+        return PICO_C_ERR_BAD_PARAM;
+    }
+    char op[128];
+    memcpy(op, "GET_KHW:", 8u);
+    pico_c_hex_encode(vault_uuid, PICO_C_UUID_BYTES, op + 8u);
+    op[8u + 32u] = ':';
+    pico_c_hex_encode(vault_salt, PICO_C_SALT_BYTES, op + 8u + 32u + 1u);
+
     uint8_t resp[PICO_C_MAX_PAYLOAD];
     size_t rlen = 0u;
     pico_c_err_t err = run_authenticated_op(client, identity_dir, host_name, pin_alias,
-                                            "GET_KHW", true, resp, sizeof(resp), &rlen);
+                                            op, true, resp, sizeof(resp), &rlen);
+    pico_c_memzero(op, sizeof(op));
     if (err != PICO_C_OK) {
         pico_c_memzero(resp, sizeof(resp));
         return err;

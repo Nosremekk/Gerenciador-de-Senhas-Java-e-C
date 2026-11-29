@@ -325,20 +325,37 @@ static void pty_responder_loop(int mfd, const uint8_t dev_priv[32], const uint8_
                     assert(noise_cipherstate_encrypt(sc, &mbuf) == NOISE_ERROR_NONE);
                     assert(pico_c_frame_format(out, sizeof(out), "TR_RESP", resp, mbuf.size) == PICO_C_OK);
                     pty_send_fragmented(mfd, out);
-                } else if (strcmp((char *)tr, "GET_KHW") == 0) {
+                } else if (strncmp((char *)tr, "GET_KHW:", 8u) == 0 && strlen((char *)tr) == 105u && tr[40] == ':') {
                     khw_calls++;
-                    if (khw_calls == 1) {
+                    if (khw_calls <= 2) {
+                        char uhex[33];
+                        memcpy(uhex, tr + 8u, 32u);
+                        uhex[32] = '\0';
+                        uint8_t vuuid[16], vsalt[32], prk[32], info[45], okm[32];
+                        assert(pico_c_hex_decode(uhex, vuuid, 16u) == 0);
+                        assert(pico_c_hex_decode((const char *)tr + 41u, vsalt, 32u) == 0);
+                        crypto_auth_hmacsha256(prk, khw, 32u, vsalt);
+                        memcpy(info, "PICOV02M/v1/khw-vault-factor", 28u);
+                        info[28] = 16u;
+                        memcpy(info + 29u, vuuid, 16u);
+                        crypto_auth_hmacsha256_state st;
+                        crypto_auth_hmacsha256_init(&st, prk, 32u);
+                        crypto_auth_hmacsha256_update(&st, info, sizeof(info));
+                        uint8_t one = 0x01u;
+                        crypto_auth_hmacsha256_update(&st, &one, 1u);
+                        crypto_auth_hmacsha256_final(&st, okm);
+
                         uint8_t resp[64];
-                        memcpy(resp, khw, 32u);
+                        memcpy(resp, okm, 32u);
                         noise_buffer_set_inout(mbuf, resp, 32u, sizeof(resp));
                         assert(noise_cipherstate_encrypt(sc, &mbuf) == NOISE_ERROR_NONE);
                         assert(pico_c_frame_format(out, sizeof(out), "TR_RESP", resp, mbuf.size) == PICO_C_OK);
                         pty_send_fragmented(mfd, out);
                     } else {
-                        /* Simula PHYS_HELD na segunda chamada, depois fecha na terceira */
+                        /* Simula PHYS_HELD na terceira chamada */
                         assert(pico_c_frame_format(out, sizeof(out), "ERR", (const uint8_t *)"PHYS_HELD", 9u) == PICO_C_OK);
                         pty_send_fragmented(mfd, out);
-                        if (khw_calls >= 3) {
+                        if (khw_calls >= 4) {
                             noise_cipherstate_free(sc); noise_cipherstate_free(rc);
                             return;
                         }
@@ -393,12 +410,18 @@ static void test_pty_end_to_end(void) {
     assert(pico_c_host_list(c, dir, "admin1", "pico", list, &cnt) == PICO_C_OK);
     assert(cnt == 1u && list[0].host_id == 1u);
 
-    uint8_t got_khw[32];
-    assert(pico_c_get_khw_test(c, dir, "admin1", "pico", got_khw) == PICO_C_OK);
-    assert(memcmp(got_khw, khw, 32u) == 0);
+    uint8_t vuuid1[16], vuuid2[16], vsalt1[32], got_khw1[32], got_khw2[32], zero_u[16] = {0};
+    memset(vuuid1, 0x11, 16u);
+    memset(vuuid2, 0x22, 16u);
+    memset(vsalt1, 0x33, 32u);
+    assert(pico_c_get_khw_test(c, dir, "admin1", "pico", zero_u, vsalt1, got_khw1) == PICO_C_ERR_BAD_PARAM);
+    assert(pico_c_get_khw_test(c, dir, "admin1", "pico", vuuid1, vsalt1, got_khw1) == PICO_C_OK);
+    assert(pico_c_get_khw_test(c, dir, "admin1", "pico", vuuid2, vsalt1, got_khw2) == PICO_C_OK);
+    assert(memcmp(got_khw1, got_khw2, 32u) != 0);
+    assert(memcmp(got_khw1, khw, 32u) != 0); /* Nunca retorna khw_root diretamente */
 
     /* PHYS_HELD mapeado corretamente e estado transiciona para ERROR (não reutilizável sem reabertura/identificação) */
-    assert(pico_c_get_khw_test(c, dir, "admin1", "pico", got_khw) == PICO_C_ERR_PHYS_HELD);
+    assert(pico_c_get_khw_test(c, dir, "admin1", "pico", vuuid1, vsalt1, got_khw1) == PICO_C_ERR_PHYS_HELD);
     assert(pico_c_host_list(c, dir, "unk", "pico", list, &cnt) == PICO_C_ERR_STATE);
 
     /* Host não cadastrado rejeitado após reabertura */

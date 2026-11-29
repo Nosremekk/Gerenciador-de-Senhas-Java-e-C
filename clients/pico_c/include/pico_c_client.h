@@ -10,6 +10,8 @@ extern "C" {
 #endif
 
 #define PICO_C_KEY_BYTES        32u
+#define PICO_C_UUID_BYTES       16u
+#define PICO_C_SALT_BYTES       32u
 #define PICO_C_MAX_HOSTS        8u
 #define PICO_C_PROTO_MAGIC      "PICOV02M"
 #define PICO_C_PROTO_VER        "01"
@@ -173,11 +175,13 @@ pico_c_err_t pico_c_host_revoke(pico_c_client_t *client,
                                 const char *pin_alias,
                                 uint32_t target_host_id);
 
-/* Interface candidata GET_KHW (apenas perfil CANDIDATE_TEST_SYNTH retorna material descartável) */
+/* Interface candidata GET_KHW por cofre (apenas perfil CANDIDATE_TEST_SYNTH retorna derivação descartável) */
 pico_c_err_t pico_c_get_khw_test(pico_c_client_t *client,
                                  const char *identity_dir,
                                  const char *host_name,
                                  const char *pin_alias,
+                                 const uint8_t vault_uuid[PICO_C_UUID_BYTES],
+                                 const uint8_t vault_salt[PICO_C_SALT_BYTES],
                                  uint8_t out_khw[PICO_C_KEY_BYTES]);
 
 /* Reset explícito reforçado (2 ciclos BOOTSEL) */

@@ -44,7 +44,7 @@ typedef struct {
     pico_al_err_t (*confirm_host_pop)(void *user, uint32_t host_id);
     pico_al_err_t (*revoke_host)(void *user, uint32_t host_id);
     int (*format_host_list)(void *user, uint32_t caller_id, uint8_t caller_role, char *out, size_t cap);
-    int (*get_khw)(void *user, uint8_t out_khw[32]);
+    int (*get_khw)(void *user, const uint8_t vault_uuid[16], const uint8_t vault_salt[32], uint8_t out_khw[32]);
     pico_phys_status_t (*wait_phys_confirm)(void *user, uint32_t timeout_ms);
     int (*read_line)(void *user, char *buf, size_t cap, uint32_t timeout_ms);
     void (*send_line)(void *user, const char *line);

@@ -196,3 +196,39 @@ void pico_drbg_wipe(pico_drbg_t *ctx) {
     if (!ctx) return;
     pico_secure_wipe(ctx, sizeof(*ctx));
 }
+
+static bool is_all_zero_buf(const uint8_t *b, size_t len) {
+    uint8_t acc = 0u;
+    for (size_t i = 0u; i < len; i++) acc |= b[i];
+    return acc == 0u;
+}
+
+pico_drbg_err_t pico_khw_derive_vault_factor(const uint8_t khw_root[32],
+                                             const uint8_t vault_uuid[16],
+                                             const uint8_t vault_salt[32],
+                                             uint8_t out_khw[32]) {
+    if (!khw_root || !vault_uuid || !vault_salt || !out_khw) {
+        return PICO_DRBG_ERR_BAD_PARAM;
+    }
+    if (is_all_zero_buf(khw_root, 32u) || is_all_zero_buf(vault_uuid, 16u) ||
+        is_all_zero_buf(vault_salt, 32u)) {
+        pico_secure_wipe(out_khw, 32u);
+        return PICO_DRBG_ERR_BAD_PARAM;
+    }
+
+    uint8_t prk[32];
+    pico_hmac_sha256(vault_salt, 32u, khw_root, 32u, NULL, 0u, NULL, 0u, prk);
+
+    static const char ctx_label[] = PICO_KHW_DERIVE_CTX;
+    uint8_t info[28u + 1u + 16u];
+    memcpy(info, ctx_label, 28u);
+    info[28u] = 16u;
+    memcpy(info + 29u, vault_uuid, 16u);
+
+    const uint8_t one = 0x01u;
+    pico_hmac_sha256(prk, 32u, info, sizeof(info), &one, 1u, NULL, 0u, out_khw);
+
+    pico_secure_wipe(prk, sizeof(prk));
+    pico_secure_wipe(info, sizeof(info));
+    return PICO_DRBG_OK;
+}

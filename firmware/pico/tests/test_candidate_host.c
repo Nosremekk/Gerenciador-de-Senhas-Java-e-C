@@ -3,6 +3,7 @@
 #include "pico_persist.h"
 #include "pico_protocol.h"
 #include <noise/protocol.h>
+#include <sodium.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -291,11 +292,10 @@ static int h_format_list(void *u, uint32_t caller_id, uint8_t caller_role, char 
     return (int)pos;
 }
 
-static int h_get_khw(void *u, uint8_t out[32]) {
+static int h_get_khw(void *u, const uint8_t vault_uuid[16], const uint8_t vault_salt[32], uint8_t out[32]) {
     proto_harness_t *h = (proto_harness_t *)u;
     if (!h->allow_khw) return -1;
-    memcpy(out, h->cfg.khw_root, 32);
-    return 0;
+    return (pico_khw_derive_vault_factor(h->cfg.khw_root, vault_uuid, vault_salt, out) == PICO_DRBG_OK) ? 0 : -1;
 }
 
 static pico_phys_status_t h_wait_phys(void *u, uint32_t timeout_ms) {
@@ -517,8 +517,13 @@ static void test_protocol_authorization_matrix(void) {
     assert(strcmp(rtype, "TR_RESP") == 0 && strcmp(rplain, "ADDED:2:PENDING_POP") == 0);
     assert(lh.base.phys_calls == 1);
 
+    const char *khw_cmd_a =
+        "GET_KHW:00112233445566778899aabbccddeeff:101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
+    const char *khw_cmd_b =
+        "GET_KHW:ffeeddccbbaa99887766554433221100:101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f";
+
     /* USER PENDING_POP não pode rodar HOST_LIST ou GET_KHW */
-    exec_live_op(&lh, &ctx, usr_priv, dev_pub, "GET_KHW", rtype, rplain, &rlen);
+    exec_live_op(&lh, &ctx, usr_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
     assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "POP_REQUIRED") == 0);
 
     /* USER PENDING_POP executa CONFIRM_POP */
@@ -539,22 +544,46 @@ static void test_protocol_authorization_matrix(void) {
     assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "FORBIDDEN") == 0);
     assert(lh.base.phys_calls == prev_phys);
 
-    /* GET_KHW no perfil CANDIDATE fail-closed -> KHW_DISABLED_PHASE_B */
+    /* GET_KHW sem parâmetros ou com UUID zerado falha antes de BOOTSEL */
+    prev_phys = lh.base.phys_calls;
     exec_live_op(&lh, &ctx, usr_priv, dev_pub, "GET_KHW", rtype, rplain, &rlen);
+    assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "INVALID_OP") == 0);
+    assert(lh.base.phys_calls == prev_phys);
+
+    exec_live_op(&lh, &ctx, usr_priv, dev_pub,
+                 "GET_KHW:00000000000000000000000000000000:101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+                 rtype, rplain, &rlen);
+    assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "BAD_KHW_PARAM") == 0);
+    assert(lh.base.phys_calls == prev_phys);
+
+    /* GET_KHW no perfil CANDIDATE fail-closed -> KHW_DISABLED_PHASE_B */
+    exec_live_op(&lh, &ctx, usr_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
     assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "KHW_DISABLED_PHASE_B") == 0);
 
-    /* GET_KHW no perfil CANDIDATE_TEST_SYNTH -> retorna 32 bytes */
+    /* GET_KHW no perfil CANDIDATE_TEST_SYNTH -> retorna 32 bytes derivados (nunca khw_root), iguais para USER/ADMIN */
     lh.base.allow_khw = true;
-    exec_live_op(&lh, &ctx, usr_priv, dev_pub, "GET_KHW", rtype, rplain, &rlen);
-    assert(strcmp(rtype, "TR_RESP") == 0 && rlen == 32 && memcmp(rplain, khw_root, 32) == 0);
+    uint8_t khw_user_a[32], khw_adm_a[32], khw_adm_b[32];
+    exec_live_op(&lh, &ctx, usr_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
+    assert(strcmp(rtype, "TR_RESP") == 0 && rlen == 32 && memcmp(rplain, khw_root, 32) != 0);
+    memcpy(khw_user_a, rplain, 32);
+
+    exec_live_op(&lh, &ctx, adm_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
+    assert(strcmp(rtype, "TR_RESP") == 0 && rlen == 32);
+    memcpy(khw_adm_a, rplain, 32);
+    assert(memcmp(khw_user_a, khw_adm_a, 32) == 0);
+
+    exec_live_op(&lh, &ctx, adm_priv, dev_pub, khw_cmd_b, rtype, rplain, &rlen);
+    assert(strcmp(rtype, "TR_RESP") == 0 && rlen == 32);
+    memcpy(khw_adm_b, rplain, 32);
+    assert(memcmp(khw_adm_a, khw_adm_b, 32) != 0);
 
     /* BOOTSEL HELD / TIMEOUT */
     lh.base.phys_result = PROTO_PHYS_HELD;
-    exec_live_op(&lh, &ctx, adm_priv, dev_pub, "GET_KHW", rtype, rplain, &rlen);
+    exec_live_op(&lh, &ctx, adm_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
     assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "PHYS_HELD") == 0);
 
     lh.base.phys_result = PROTO_PHYS_TIMEOUT;
-    exec_live_op(&lh, &ctx, adm_priv, dev_pub, "GET_KHW", rtype, rplain, &rlen);
+    exec_live_op(&lh, &ctx, adm_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
     assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "PHYS_TIMEOUT") == 0);
 
     /* ADMIN revoga USER */
@@ -563,7 +592,7 @@ static void test_protocol_authorization_matrix(void) {
     assert(strcmp(rtype, "TR_RESP") == 0 && strcmp(rplain, "REVOKED:2") == 0);
 
     /* USER revogado é rejeitado no handshake */
-    exec_live_op(&lh, &ctx, usr_priv, dev_pub, "GET_KHW", rtype, rplain, &rlen);
+    exec_live_op(&lh, &ctx, usr_priv, dev_pub, khw_cmd_a, rtype, rplain, &rlen);
     assert(strcmp(rtype, "ERR") == 0 && strcmp(rplain, "UNAUTH_HOST") == 0);
 }
 
@@ -585,12 +614,57 @@ static void test_drbg_determinism(void) {
     pico_drbg_wipe(&d2);
 }
 
+static void test_khw_derivation_and_vectors(void) {
+    uint8_t root[32], uuid1[16], uuid2[16], salt1[32], salt2[32], zero32[32] = {0}, zero16[16] = {0};
+    for (size_t i = 0; i < 32; i++) {
+        root[i] = (uint8_t)(0xA0u + i);
+        salt1[i] = (uint8_t)(0x10u + i);
+        salt2[i] = (uint8_t)(0x40u + i);
+    }
+    for (size_t i = 0; i < 16; i++) {
+        uuid1[i] = (uint8_t)(i);
+        uuid2[i] = (uint8_t)(0xFFu - i);
+    }
+
+    uint8_t k1[32], k1_rep[32], k_u2[32], k_s2[32], ref[32];
+    assert(pico_khw_derive_vault_factor(root, uuid1, salt1, k1) == PICO_DRBG_OK);
+    assert(pico_khw_derive_vault_factor(root, uuid1, salt1, k1_rep) == PICO_DRBG_OK);
+    assert(memcmp(k1, k1_rep, 32) == 0);
+
+    /* Verificação independente com libsodium HKDF-SHA256 */
+    uint8_t prk[32], info[45];
+    crypto_auth_hmacsha256(prk, root, 32u, salt1);
+    memcpy(info, PICO_KHW_DERIVE_CTX, 28u);
+    info[28] = 16u;
+    memcpy(info + 29u, uuid1, 16u);
+    crypto_auth_hmacsha256_state st;
+    crypto_auth_hmacsha256_init(&st, prk, 32u);
+    crypto_auth_hmacsha256_update(&st, info, sizeof(info));
+    uint8_t one = 0x01u;
+    crypto_auth_hmacsha256_update(&st, &one, 1u);
+    crypto_auth_hmacsha256_final(&st, ref);
+    assert(memcmp(k1, ref, 32) == 0);
+
+    /* Alteração de UUID ou salt altera saída */
+    assert(pico_khw_derive_vault_factor(root, uuid2, salt1, k_u2) == PICO_DRBG_OK);
+    assert(pico_khw_derive_vault_factor(root, uuid1, salt2, k_s2) == PICO_DRBG_OK);
+    assert(memcmp(k1, k_u2, 32) != 0);
+    assert(memcmp(k1, k_s2, 32) != 0);
+
+    /* Casos negativos */
+    assert(pico_khw_derive_vault_factor(zero32, uuid1, salt1, k1) == PICO_DRBG_ERR_BAD_PARAM);
+    assert(pico_khw_derive_vault_factor(root, zero16, salt1, k1) == PICO_DRBG_ERR_BAD_PARAM);
+    assert(pico_khw_derive_vault_factor(root, uuid1, zero32, k1) == PICO_DRBG_ERR_BAD_PARAM);
+}
+
 int main(void) {
     assert(noise_init() == NOISE_ERROR_NONE);
+    assert(sodium_init() >= 0);
     test_rng_persist_and_faults();
     test_cfg_allowlist_and_erase_all();
     test_protocol_authorization_matrix();
     test_drbg_determinism();
+    test_khw_derivation_and_vectors();
     printf("[OK] test_candidate_host: todos os testes passaram!\n");
     return 0;
 }
