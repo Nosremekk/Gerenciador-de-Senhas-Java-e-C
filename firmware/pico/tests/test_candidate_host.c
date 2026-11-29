@@ -188,22 +188,37 @@ static void test_cfg_allowlist_and_erase_all(void) {
     assert(pico_al_revoke(&ops, &cfg, 1u) == AL_OK);
     assert(pico_al_revoke(&ops, &cfg, 2u) == AL_ERR_LAST_ADMIN);
 
-    /* Preenche até 8 hosts e verifica AL_ERR_FULL */
+    /* Preenche até 8 hosts e verifica reutilização de vaga PENDING_POP/REVOKED vs AL_ERR_FULL com 8 ACTIVE */
     assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, usr_pub, &out_id) == AL_OK);
-    for (uint8_t t = 10; t < 15; t++) {
+    assert(pico_al_confirm_pop(&ops, &cfg, out_id) == AL_OK);
+    uint32_t pending_ids[5];
+    for (uint8_t t = 0; t < 5; t++) {
         uint8_t p[32], pub[32];
-        make_x25519_keypair(p, pub, t);
-        assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, pub, &out_id) == AL_OK);
+        make_x25519_keypair(p, pub, (uint8_t)(10u + t));
+        assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, pub, &pending_ids[t]) == AL_OK);
     }
+    /* Com 1 REVOKED + 2 ACTIVE + 5 PENDING_POP (total 8): adicionar novo reutiliza o PENDING_POP mais antigo */
     uint8_t p_extra[32], pub_extra[32];
     make_x25519_keypair(p_extra, pub_extra, 99);
-    assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, pub_extra, &out_id) == AL_ERR_FULL);
+    assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, pub_extra, &out_id) == AL_OK);
+    assert(pico_al_find_by_id(&cfg, pending_ids[0]) == NULL);
+    /* Confirma todos os restantes + substitui o REVOKED para ter 8 ACTIVE -> agora sim AL_ERR_FULL */
+    assert(pico_al_confirm_pop(&ops, &cfg, out_id) == AL_OK);
+    for (uint8_t t = 1; t < 5; t++) {
+        assert(pico_al_confirm_pop(&ops, &cfg, pending_ids[t]) == AL_OK);
+    }
+    uint8_t p_full[32], pub_full[32];
+    make_x25519_keypair(p_full, pub_full, 100);
+    assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, pub_full, &out_id) == AL_OK); /* Reutiliza slot REVOKED (id=1) */
+    assert(pico_al_confirm_pop(&ops, &cfg, out_id) == AL_OK);
+    uint8_t p_overflow[32], pub_overflow[32];
+    make_x25519_keypair(p_overflow, pub_overflow, 101);
+    assert(pico_al_add_pending(&ops, &cfg, HOST_ROLE_USER, pub_overflow, &out_id) == AL_ERR_FULL);
 
     /* Recarrega do flash e confere persistência independente do RNG */
     pico_cfg_record_t cfg2;
     assert(pico_cfg_load(&ops, &cfg2, &cfg_slot) == PERSIST_OK);
     assert(cfg2.host_count == PICO_MAX_HOSTS);
-    assert(pico_al_find_by_id(&cfg2, 1u)->status == HOST_ST_REVOKED);
     assert(pico_al_find_by_id(&cfg2, 2u)->status == HOST_ST_ACTIVE);
 
     pico_rng_record_t rng_rec;
