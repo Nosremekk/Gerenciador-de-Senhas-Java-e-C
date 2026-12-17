@@ -21,6 +21,17 @@ public class BackendService {
     private static final int TIMEOUT_ROTACAO_SEGUNDOS = 30;
 
     public static String obterCaminhoBinario() {
+        String[] devCaminhos = {
+                "core/gerenciador_senhas",
+                "../core/gerenciador_senhas"
+        };
+        for (String c : devCaminhos) {
+            File f = new File(c);
+            if (f.canExecute()) {
+                return f.getAbsolutePath();
+            }
+        }
+
         String local = System.getProperty("user.home") + "/.local/bin/gerenciador_senhas";
         if (new File(local).canExecute()) {
             return local;
@@ -28,9 +39,7 @@ public class BackendService {
 
         String[] caminhos = {
                 "/usr/local/bin/gerenciador_senhas",
-                "/usr/bin/gerenciador_senhas",
-                "core/gerenciador_senhas",
-                "../core/gerenciador_senhas"
+                "/usr/bin/gerenciador_senhas"
         };
         for (String c : caminhos) {
             File f = new File(c);
