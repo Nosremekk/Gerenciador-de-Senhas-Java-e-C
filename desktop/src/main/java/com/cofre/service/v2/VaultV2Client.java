@@ -12,6 +12,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 /**
  * Cliente Java tipado para o protocolo {@code --ipc-v2 --session} do backend C V2.
@@ -29,6 +30,43 @@ public final class VaultV2Client implements AutoCloseable {
     private final IpcTransport transport;
     private final ReentrantLock lock = new ReentrantLock(true);
     private volatile VaultSessionState state = VaultSessionState.DISCONNECTED;
+    private volatile Consumer<PhysicalPresenceEvent> physListener;
+
+    public enum PhysEventKind {
+        WAIT_BOOTSEL,
+        PHYS_DONE,
+        PHYS_TIMEOUT,
+        PHYS_HELD,
+        PHYS_DISCONNECTED,
+        PHYS_CANCELLED
+    }
+
+    public record PhysicalPresenceEvent(PhysEventKind kind, String operation, long timeoutMs) {
+    }
+
+    public record VaultHwPolicy(boolean strict, String expectedDevPubHex, boolean legacyUpgradeRequired) {
+    }
+
+    public enum ProtocolProbeResult {
+        PICOV02M,
+        PICOV02M_TEST,
+        PICOV02_LEGACY,
+        V1_LEGACY,
+        UNKNOWN
+    }
+
+    public record PicoDeviceInfo(String profile, String fwState, long rngGen, long cfgGen, int hosts, String devPubHex) {
+    }
+
+    public record PicoProvisionResult(String devPubHex, String hostPubHex) {
+    }
+
+    public record PicoHostEntry(long hostId, String role, String status, String pubPrefixHex) {
+    }
+
+    public void setPhysicalPresenceListener(Consumer<PhysicalPresenceEvent> listener) {
+        this.physListener = listener;
+    }
 
     public VaultV2Client() {
         this(new SubprocessIpcTransport());
@@ -466,6 +504,299 @@ public final class VaultV2Client implements AutoCloseable {
         }
     }
 
+    public VaultHwPolicy getVaultHwPolicy() throws VaultV2Exception {
+        lock.lock();
+        try {
+            ensureConnected();
+            String payload = requireOkWithPayload(sendAndReadSingle("VAULT_HW_POLICY", DEFAULT_FAST_TIMEOUT_MS));
+            if ("NONE".equals(payload)) {
+                return new VaultHwPolicy(false, "", false);
+            }
+            if ("LEGACY_UPGRADE_REQUIRED".equals(payload)) {
+                return new VaultHwPolicy(false, "", true);
+            }
+            if (payload.startsWith("STRICT|")) {
+                String phex = payload.substring("STRICT|".length());
+                return new VaultHwPolicy(true, phex, false);
+            }
+            throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Resposta VAULT_HW_POLICY inválida");
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public ProtocolProbeResult probeProtocol(String optionalPort) throws VaultV2Exception {
+        lock.lock();
+        try {
+            ensureConnected();
+            String resp;
+            if (optionalPort != null && !optionalPort.isBlank()) {
+                byte[] portB64 = encodeUtf8Base64(optionalPort);
+                try {
+                    resp = sendFrameAndReadSingle(DEFAULT_FAST_TIMEOUT_MS, "PROBE_PROTO", portB64);
+                } finally {
+                    Arrays.fill(portB64, (byte) 0);
+                }
+            } else {
+                resp = sendAndReadSingle("PROBE_PROTO", DEFAULT_FAST_TIMEOUT_MS);
+            }
+            String token = requireOkWithPayload(resp);
+            return switch (token) {
+                case "PICOV02M" -> ProtocolProbeResult.PICOV02M;
+                case "PICOV02M_TEST" -> ProtocolProbeResult.PICOV02M_TEST;
+                case "PICOV02_LEGACY" -> ProtocolProbeResult.PICOV02_LEGACY;
+                case "V1_LEGACY" -> ProtocolProbeResult.V1_LEGACY;
+                default -> ProtocolProbeResult.UNKNOWN;
+            };
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void setHwClientConfig(String identityDir, String hostName) throws VaultV2Exception {
+        if (identityDir == null || identityDir.isBlank() || hostName == null || hostName.isBlank()) {
+            throw new VaultV2Exception(IpcErrorCode.INVALID_INPUT, "Diretório e nome do host são obrigatórios");
+        }
+        lock.lock();
+        try {
+            ensureConnected();
+            byte[] dirB64 = encodeUtf8Base64(identityDir);
+            byte[] hostB64 = encodeUtf8Base64(hostName);
+            try {
+                requireExactOk(sendFrameAndReadSingle(DEFAULT_FAST_TIMEOUT_MS, "HW_CLIENT_CONFIG", dirB64, hostB64));
+            } finally {
+                Arrays.fill(dirB64, (byte) 0);
+                Arrays.fill(hostB64, (byte) 0);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void upgradeHwStrict(SecretBuffer masterPassword, SecretBuffer confirmPassword, String pDevHex, String optionalPort)
+            throws VaultV2Exception {
+        if (masterPassword == null || confirmPassword == null || pDevHex == null || pDevHex.length() != 64) {
+            throw new VaultV2Exception(IpcErrorCode.INVALID_INPUT, "Parâmetros inválidos para atualização PICOV02M");
+        }
+        lock.lock();
+        try {
+            ensureAnyState(VaultSessionState.UNLOCKED_HARDWARE, VaultSessionState.UNLOCKED_RECOVERY);
+            byte[] pwB64 = masterPassword.toBase64Bytes();
+            byte[] confB64 = confirmPassword.toBase64Bytes();
+            byte[] phexB64 = encodeUtf8Base64(pDevHex);
+            byte[] portB64 = (optionalPort != null && !optionalPort.isBlank()) ? encodeUtf8Base64(optionalPort) : null;
+            try {
+                String resp = portB64 != null
+                        ? sendFrameAndReadSingle(DEFAULT_TX_TIMEOUT_MS, "HW_UPGRADE_STRICT", pwB64, confB64, phexB64, portB64)
+                        : sendFrameAndReadSingle(DEFAULT_TX_TIMEOUT_MS, "HW_UPGRADE_STRICT", pwB64, confB64, phexB64);
+                requireExactOk(resp);
+                state = VaultSessionState.LOCKED;
+            } finally {
+                Arrays.fill(pwB64, (byte) 0);
+                Arrays.fill(confB64, (byte) 0);
+                Arrays.fill(phexB64, (byte) 0);
+                if (portB64 != null) Arrays.fill(portB64, (byte) 0);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void prepareReprovisionStrict(SecretBuffer masterPassword, SecretBuffer confirmPassword, String pDevHex, String optionalPort)
+            throws VaultV2Exception {
+        if (masterPassword == null || confirmPassword == null || pDevHex == null || pDevHex.length() != 64) {
+            throw new VaultV2Exception(IpcErrorCode.INVALID_INPUT, "Parâmetros inválidos para reprovisionamento estrito");
+        }
+        lock.lock();
+        try {
+            ensureState(VaultSessionState.UNLOCKED_RECOVERY);
+            byte[] pwB64 = masterPassword.toBase64Bytes();
+            byte[] confB64 = confirmPassword.toBase64Bytes();
+            byte[] phexB64 = encodeUtf8Base64(pDevHex);
+            byte[] portB64 = (optionalPort != null && !optionalPort.isBlank()) ? encodeUtf8Base64(optionalPort) : null;
+            try {
+                String resp = portB64 != null
+                        ? sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "REPROVISION_PREPARE_STRICT", pwB64, confB64, phexB64, portB64)
+                        : sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "REPROVISION_PREPARE_STRICT", pwB64, confB64, phexB64);
+                requireExactOk(resp);
+                state = VaultSessionState.REPROVISION_PENDING;
+            } finally {
+                Arrays.fill(pwB64, (byte) 0);
+                Arrays.fill(confB64, (byte) 0);
+                Arrays.fill(phexB64, (byte) 0);
+                if (portB64 != null) Arrays.fill(portB64, (byte) 0);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public PicoDeviceInfo picoInfo(String optionalPort) throws VaultV2Exception {
+        lock.lock();
+        try {
+            ensureConnected();
+            String resp;
+            if (optionalPort != null && !optionalPort.isBlank()) {
+                byte[] portB64 = encodeUtf8Base64(optionalPort);
+                try {
+                    resp = sendFrameAndReadSingle(DEFAULT_FAST_TIMEOUT_MS, "PICO_INFO", portB64);
+                } finally {
+                    Arrays.fill(portB64, (byte) 0);
+                }
+            } else {
+                resp = sendAndReadSingle("PICO_INFO", DEFAULT_FAST_TIMEOUT_MS);
+            }
+            String payload = requireOkWithPayload(resp);
+            String[] parts = payload.split("\\|", -1);
+            if (parts.length < 6) {
+                throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Resposta PICO_INFO malformada");
+            }
+            try {
+                return new PicoDeviceInfo(
+                        parts[0],
+                        parts[1],
+                        Long.parseLong(parts[2]),
+                        Long.parseLong(parts[3]),
+                        Integer.parseInt(parts[4]),
+                        parts[5]
+                );
+            } catch (NumberFormatException e) {
+                throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Contadores PICO_INFO inválidos", e);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public PicoProvisionResult picoProvision(String optionalPort) throws VaultV2Exception {
+        lock.lock();
+        try {
+            ensureConnected();
+            String resp;
+            if (optionalPort != null && !optionalPort.isBlank()) {
+                byte[] portB64 = encodeUtf8Base64(optionalPort);
+                try {
+                    resp = sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "PICO_PROVISION", portB64);
+                } finally {
+                    Arrays.fill(portB64, (byte) 0);
+                }
+            } else {
+                resp = sendAndReadSingle("PICO_PROVISION", DEFAULT_AUTH_TIMEOUT_MS);
+            }
+            String payload = requireOkWithPayload(resp);
+            String[] parts = payload.split("\\|", -1);
+            if (parts.length < 2) {
+                throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Resposta PICO_PROVISION malformada");
+            }
+            return new PicoProvisionResult(parts[0], parts[1]);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public List<PicoHostEntry> picoHostList(String optionalPort) throws VaultV2Exception {
+        lock.lock();
+        try {
+            ensureConnected();
+            String cmd;
+            byte[] portB64 = (optionalPort != null && !optionalPort.isBlank()) ? encodeUtf8Base64(optionalPort) : null;
+            try {
+                cmd = portB64 != null
+                        ? "PICO_HOST_LIST|" + new String(portB64, StandardCharsets.US_ASCII)
+                        : "PICO_HOST_LIST";
+            } finally {
+                if (portB64 != null) Arrays.fill(portB64, (byte) 0);
+            }
+            List<String> lines = sendAndReadUntil(cmd, "END", DEFAULT_FAST_TIMEOUT_MS);
+            List<PicoHostEntry> out = new ArrayList<>();
+            for (int i = 1; i < lines.size() - 1; i++) {
+                String line = lines.get(i);
+                if (!line.startsWith("HOST|")) {
+                    throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Linha HOST inválida");
+                }
+                String[] parts = line.split("\\|", -1);
+                if (parts.length < 5) {
+                    throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Campos HOST insuficientes");
+                }
+                out.add(new PicoHostEntry(Long.parseLong(parts[1]), parts[2], parts[3], parts[4]));
+            }
+            return out;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public long picoHostAdd(String newHostPubHex, String role, String optionalPort) throws VaultV2Exception {
+        if (newHostPubHex == null || newHostPubHex.length() != 64 || role == null || role.isBlank()) {
+            throw new VaultV2Exception(IpcErrorCode.INVALID_INPUT, "Chave pública ou papel inválido");
+        }
+        lock.lock();
+        try {
+            ensureConnected();
+            byte[] pubB64 = encodeUtf8Base64(newHostPubHex);
+            byte[] roleB64 = encodeUtf8Base64(role);
+            byte[] portB64 = (optionalPort != null && !optionalPort.isBlank()) ? encodeUtf8Base64(optionalPort) : null;
+            try {
+                String resp = portB64 != null
+                        ? sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "PICO_HOST_ADD", pubB64, roleB64, portB64)
+                        : sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "PICO_HOST_ADD", pubB64, roleB64);
+                return Long.parseLong(requireOkWithPayload(resp));
+            } catch (NumberFormatException e) {
+                throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "ID retornado por PICO_HOST_ADD inválido", e);
+            } finally {
+                Arrays.fill(pubB64, (byte) 0);
+                Arrays.fill(roleB64, (byte) 0);
+                if (portB64 != null) Arrays.fill(portB64, (byte) 0);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void picoHostRevoke(long hostId, String optionalPort) throws VaultV2Exception {
+        if (hostId <= 0) {
+            throw new VaultV2Exception(IpcErrorCode.INVALID_INPUT, "ID do host inválido");
+        }
+        lock.lock();
+        try {
+            ensureConnected();
+            byte[] idB64 = encodeUtf8Base64(Long.toString(hostId));
+            byte[] portB64 = (optionalPort != null && !optionalPort.isBlank()) ? encodeUtf8Base64(optionalPort) : null;
+            try {
+                String resp = portB64 != null
+                        ? sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "PICO_HOST_REVOKE", idB64, portB64)
+                        : sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "PICO_HOST_REVOKE", idB64);
+                requireExactOk(resp);
+            } finally {
+                Arrays.fill(idB64, (byte) 0);
+                if (portB64 != null) Arrays.fill(portB64, (byte) 0);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void picoConfirmPop(String optionalPort) throws VaultV2Exception {
+        lock.lock();
+        try {
+            ensureConnected();
+            String resp;
+            if (optionalPort != null && !optionalPort.isBlank()) {
+                byte[] portB64 = encodeUtf8Base64(optionalPort);
+                try {
+                    resp = sendFrameAndReadSingle(DEFAULT_AUTH_TIMEOUT_MS, "PICO_CONFIRM_POP", portB64);
+                } finally {
+                    Arrays.fill(portB64, (byte) 0);
+                }
+            } else {
+                resp = sendAndReadSingle("PICO_CONFIRM_POP", DEFAULT_AUTH_TIMEOUT_MS);
+            }
+            requireExactOk(resp);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     @Override
     public void close() {
         boolean acquired = false;
@@ -589,7 +920,14 @@ public final class VaultV2Client implements AutoCloseable {
 
     private String readCheckedLine(long timeoutMs) throws VaultV2Exception {
         try {
-            return transport.readLine(timeoutMs);
+            while (true) {
+                String line = transport.readLine(timeoutMs);
+                if (line != null && line.startsWith("EVENT|")) {
+                    dispatchPhysicalEvent(line);
+                    continue;
+                }
+                return line;
+            }
         } catch (VaultV2Exception e) {
             if (e.getErrorCode() == IpcErrorCode.UNEXPECTED_EOF ||
                 e.getErrorCode() == IpcErrorCode.PROCESS_TERMINATED) {
@@ -599,6 +937,33 @@ public final class VaultV2Client implements AutoCloseable {
             }
             throw e;
         }
+    }
+
+    private void dispatchPhysicalEvent(String line) {
+        Consumer<PhysicalPresenceEvent> listener = this.physListener;
+        if (listener == null) {
+            return;
+        }
+        String[] parts = line.split("\\|", -1);
+        if (parts.length < 2) {
+            return;
+        }
+        PhysEventKind kind;
+        try {
+            kind = PhysEventKind.valueOf(parts[1]);
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        String op = parts.length >= 3 ? parts[2] : "HW_OP";
+        long tmo = 0L;
+        if (parts.length >= 4) {
+            try {
+                tmo = Long.parseLong(parts[3]);
+            } catch (NumberFormatException ignored) {
+                tmo = 0L;
+            }
+        }
+        listener.accept(new PhysicalPresenceEvent(kind, op, tmo));
     }
 
     private List<String> sendAndReadUntil(String command, String endMarker, long timeoutMs) throws VaultV2Exception {

@@ -10,6 +10,14 @@ public enum IpcErrorCode {
     DOWNGRADE_REJECTED,
     HW_FAILED,
     HW_TIMEOUT,
+    PHYS_TIMEOUT,
+    PHYS_HELD,
+    PIN_MISMATCH,
+    UNAUTH_HOST,
+    POP_REQUIRED,
+    NOT_PROVISIONED,
+    TEST_FW_REJECTED,
+    CRITICAL_FAIL,
     VAULT_NOT_FOUND,
     VAULT_CORRUPT,
     VAULT_LOCKED,
@@ -39,6 +47,14 @@ public enum IpcErrorCode {
             case "DOWNGRADE_REJECTED" -> DOWNGRADE_REJECTED;
             case "HW_FAILED" -> HW_FAILED;
             case "HW_TIMEOUT" -> HW_TIMEOUT;
+            case "PHYS_TIMEOUT" -> PHYS_TIMEOUT;
+            case "PHYS_HELD" -> PHYS_HELD;
+            case "PIN_MISMATCH" -> PIN_MISMATCH;
+            case "UNAUTH_HOST" -> UNAUTH_HOST;
+            case "POP_REQUIRED" -> POP_REQUIRED;
+            case "NOT_PROVISIONED" -> NOT_PROVISIONED;
+            case "TEST_FW_REJECTED" -> TEST_FW_REJECTED;
+            case "CRITICAL_FAIL" -> CRITICAL_FAIL;
             case "VAULT_NOT_FOUND" -> VAULT_NOT_FOUND;
             case "VAULT_CORRUPT" -> VAULT_CORRUPT;
             case "VAULT_LOCKED" -> VAULT_LOCKED;

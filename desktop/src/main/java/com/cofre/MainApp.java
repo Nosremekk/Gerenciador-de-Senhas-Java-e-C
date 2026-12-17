@@ -373,6 +373,16 @@ public class MainApp extends Application {
                 limparCamposSenha.run();
                 AsyncVaultService asyncService = new AsyncVaultService(new VaultV2Client());
                 activeAuthService = asyncService;
+                asyncService.getClient().setPhysicalPresenceListener(evt -> Platform.runLater(() -> {
+                    if (evt.kind() == VaultV2Client.PhysEventKind.WAIT_BOOTSEL) {
+                        labelStatusPico.setText("🔘 Pressione e solte o botão BOOTSEL do Pico em até "
+                                + Math.max(1L, evt.timeoutMs() / 1000L) + "s...");
+                        labelStatusPico.getStyleClass().removeAll("status-connected", "status-disconnected", "status-pending");
+                        labelStatusPico.getStyleClass().add("status-pending");
+                    } else if (evt.kind() == VaultV2Client.PhysEventKind.PHYS_DONE) {
+                        labelStatusPico.setText("◐ Confirmação física recebida — concluindo autenticação...");
+                    }
+                }));
                 asyncService.submitFx(
                         () -> {
                             try (senhaBuf) {

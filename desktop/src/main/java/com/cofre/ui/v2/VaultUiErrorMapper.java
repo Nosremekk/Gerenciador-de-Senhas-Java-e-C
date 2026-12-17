@@ -21,9 +21,17 @@ public final class VaultUiErrorMapper {
             }
             return switch (code) {
                 case AUTH_FAILED -> "Credenciais inválidas ou autenticação recusada pelo Pico W.";
-                case HW_NOT_CONNECTED -> "Pico W V2 indisponível ou não conectado.";
+                case HW_NOT_CONNECTED -> "Pico V2 indisponível ou não conectado.";
                 case HW_VERSION_MISMATCH, DOWNGRADE_REJECTED -> "O hardware conectado é incompatível com esta operação.";
-                case HW_FAILED, HW_TIMEOUT -> "Falha ou tempo esgotado na comunicação com o Pico W.";
+                case TEST_FW_REJECTED -> "Firmware de teste não é aceito para uso operacional.";
+                case PHYS_TIMEOUT -> "Tempo esgotado aguardando o pressionamento do botão BOOTSEL.";
+                case PHYS_HELD -> "Botão BOOTSEL mantido pressionado; pressione e solte rapidamente apenas após a solicitação.";
+                case PIN_MISMATCH -> "Identidade pública (P_dev) do Pico não confere com a vinculada a este cofre.";
+                case UNAUTH_HOST -> "Este computador não está autorizado na allowlist do Pico.";
+                case POP_REQUIRED -> "Este computador ainda aguarda confirmação de posse (CONFIRM_POP) no Pico.";
+                case NOT_PROVISIONED -> "Este Pico ainda não foi provisionado.";
+                case CRITICAL_FAIL -> "Dispositivo em estado crítico fail-closed; execute recuperação ou reset autorizado.";
+                case HW_FAILED, HW_TIMEOUT -> "Falha ou tempo esgotado na comunicação com o Pico.";
                 case VAULT_NOT_FOUND -> "Nenhum arquivo de cofre encontrado.";
                 case VAULT_LOCKED -> "O cofre está bloqueado em uso por outro processo.";
                 case VAULT_CONFLICT -> "O cofre foi modificado por outra sessão. Recarregue antes de salvar.";

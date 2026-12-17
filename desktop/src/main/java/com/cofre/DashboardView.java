@@ -305,6 +305,13 @@ public class DashboardView {
                 adapter.isReadOnly() ? adapter.getV2Service() : null,
                 () -> bloquearCofre(palco, "Reprovisionamento concluído! Autentique-se com o novo Pico W.")));
 
+        MenuItem itemGerenciarPico = new MenuItem("🛡 Gerenciar Pico (Noise IK / Hosts)...");
+        itemGerenciarPico.setVisible(adapter.isV2());
+        itemGerenciarPico.setOnAction(e -> com.cofre.ui.v2.PicoManagerDialog.show(
+                palco,
+                adapter.getV2Service(),
+                () -> bloquearCofre(palco, "Cofre migrado para PICOV02M! Autentique-se novamente.")));
+
         MenuItem itemAlternarTema = new MenuItem("🌓 Alternar Tema Claro / Escuro");
         itemAlternarTema.setOnAction(e -> ThemeManager.toggleTheme());
 
@@ -356,7 +363,7 @@ public class DashboardView {
             }
         });
 
-        btnConfiguracoes.getItems().addAll(itemTrocarSenha, itemReprovisionar, itemAlternarTema,
+        btnConfiguracoes.getItems().addAll(itemTrocarSenha, itemReprovisionar, itemGerenciarPico, itemAlternarTema,
                 new SeparatorMenuItem(), itemCsv, itemBackup);
 
         Button btnBloquearManual = new Button("🔒 Bloquear");

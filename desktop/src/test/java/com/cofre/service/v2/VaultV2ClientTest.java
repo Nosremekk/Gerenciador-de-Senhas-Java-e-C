@@ -490,4 +490,73 @@ class VaultV2ClientTest {
             assertEquals(VaultSessionState.LOCKED, client.getState());
         }
     }
+
+    @Test
+    void picoCandidateEventsPolicyAndHostManagement() throws Exception {
+        MockIpcTransport transport = new MockIpcTransport();
+        String pdev = "ab".repeat(32);
+        String hpub = "cd".repeat(32);
+        transport.enqueue("OK|PROTO_V2");
+        transport.enqueue("OK|STRICT|" + pdev);
+        transport.enqueue("OK|PICOV02M");
+        transport.enqueue("EVENT|WAIT_BOOTSEL|GET_KHW|10000", "EVENT|PHYS_DONE|GET_KHW", "OK");
+        transport.enqueue("OK|CANDIDATE_V2|READY|5|2|2|" + pdev);
+        transport.enqueue("OK|" + pdev + "|" + hpub);
+        transport.enqueue("OK", "HOST|1|ADMIN|ACTIVE|11223344", "HOST|2|USER|PENDING_POP|55667788", "END");
+        transport.enqueue("OK|3");
+        transport.enqueue("OK");
+        transport.enqueue("OK");
+
+        List<VaultV2Client.PhysicalPresenceEvent> events = new ArrayList<>();
+        try (VaultV2Client client = new VaultV2Client(transport);
+             SecretBuffer master = SecretBuffer.fromCharSequence("Master")) {
+            client.setPhysicalPresenceListener(events::add);
+            client.connect();
+
+            VaultV2Client.VaultHwPolicy policy = client.getVaultHwPolicy();
+            assertTrue(policy.strict());
+            assertEquals(pdev, policy.expectedDevPubHex());
+            assertFalse(policy.legacyUpgradeRequired());
+
+            assertEquals(VaultV2Client.ProtocolProbeResult.PICOV02M, client.probeProtocol("/dev/ttyACM0"));
+
+            client.authV2(master);
+            assertEquals(VaultSessionState.UNLOCKED_HARDWARE, client.getState());
+            assertEquals(2, events.size());
+            assertEquals(VaultV2Client.PhysEventKind.WAIT_BOOTSEL, events.get(0).kind());
+            assertEquals(10_000L, events.get(0).timeoutMs());
+            assertEquals(VaultV2Client.PhysEventKind.PHYS_DONE, events.get(1).kind());
+
+            VaultV2Client.PicoDeviceInfo info = client.picoInfo("/dev/ttyACM0");
+            assertEquals("CANDIDATE_V2", info.profile());
+            assertEquals("READY", info.fwState());
+            assertEquals(5L, info.rngGen());
+            assertEquals(pdev, info.devPubHex());
+
+            VaultV2Client.PicoProvisionResult prov = client.picoProvision("/dev/ttyACM0");
+            assertEquals(pdev, prov.devPubHex());
+            assertEquals(hpub, prov.hostPubHex());
+
+            List<VaultV2Client.PicoHostEntry> hosts = client.picoHostList("/dev/ttyACM0");
+            assertEquals(2, hosts.size());
+            assertEquals("ADMIN", hosts.get(0).role());
+            assertEquals("PENDING_POP", hosts.get(1).status());
+
+            assertEquals(3L, client.picoHostAdd(hpub, "USER", "/dev/ttyACM0"));
+            client.picoConfirmPop("/dev/ttyACM0");
+            client.picoHostRevoke(2L, "/dev/ttyACM0");
+        }
+    }
+
+    @Test
+    void mapsGranularPicoErrorCodes() {
+        assertEquals(IpcErrorCode.PHYS_TIMEOUT, IpcErrorCode.fromBackendCode("PHYS_TIMEOUT"));
+        assertEquals(IpcErrorCode.PHYS_HELD, IpcErrorCode.fromBackendCode("PHYS_HELD"));
+        assertEquals(IpcErrorCode.PIN_MISMATCH, IpcErrorCode.fromBackendCode("PIN_MISMATCH"));
+        assertEquals(IpcErrorCode.UNAUTH_HOST, IpcErrorCode.fromBackendCode("UNAUTH_HOST"));
+        assertEquals(IpcErrorCode.POP_REQUIRED, IpcErrorCode.fromBackendCode("POP_REQUIRED"));
+        assertEquals(IpcErrorCode.NOT_PROVISIONED, IpcErrorCode.fromBackendCode("NOT_PROVISIONED"));
+        assertEquals(IpcErrorCode.TEST_FW_REJECTED, IpcErrorCode.fromBackendCode("TEST_FW_REJECTED"));
+        assertEquals(IpcErrorCode.CRITICAL_FAIL, IpcErrorCode.fromBackendCode("CRITICAL_FAIL"));
+    }
 }
