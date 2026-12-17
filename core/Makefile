@@ -155,7 +155,8 @@ test_migration_v2_sanitize: test_migration_v2
 crash_migration_helper: clean_v2 $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS)
 	$(CC) $(CFLAGS) ../tests/helper_crash_migration.c $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) -o $(CRASH_MIGRATION_HELPER) $(LDFLAGS) $(LIBS)
 
-test_ipc_v2: $(TARGET)
+test_ipc_v2:
+	$(MAKE) clean all
 	python3 ../tests/test_ipc_v2.py
 
 test_ipc_v2_sanitize:
