@@ -1257,6 +1257,134 @@ int vault_service_v2_upgrade_hw_strict(VaultServiceV2Session *s,
     return rc;
 }
 
+int vault_service_v2_create_strict(VaultServiceV2Session *s,
+                                   const char *base_dir,
+                                   const char *port,
+                                   const uint8_t expected_dev_pub[32],
+                                   const char *master_password,
+                                   const char *confirm_password,
+                                   char *mnemonic_out,
+                                   size_t mnemonic_out_size) {
+    if (s == NULL || base_dir == NULL || port == NULL || expected_dev_pub == NULL ||
+        master_password == NULL || confirm_password == NULL ||
+        mnemonic_out == NULL || mnemonic_out_size < BIP39_MAX_MNEMONIC_LEN) {
+        return VS_ERR_NULL_PARAM;
+    }
+    if (s->state != VS_STATE_LOCKED) return VS_ERR_INVALID_STATE;
+    if (master_password[0] == '\0' || strcmp(master_password, confirm_password) != 0) {
+        return VS_ERR_INVALID_INPUT;
+    }
+
+    if (mkdir(base_dir, 0700) != 0 && errno != EEXIST) {
+        return VS_ERR_IO;
+    }
+
+    int existing_ver = 0;
+    int st_rc = vault_service_v2_status(base_dir, &existing_ver);
+    if (st_rc != VS_OK) return st_rc;
+    if (existing_ver != 0) return VS_ERR_ALREADY_MIGRATED;
+
+    char id_dir_buf[1024];
+    const char *id_dir = (s->hw_identity_dir[0] != '\0') ? s->hw_identity_dir : NULL;
+    const char *host_name = (s->hw_host_name[0] != '\0') ? s->hw_host_name : "default";
+    if (id_dir == NULL) {
+        const char *home = getenv("HOME");
+        if (home == NULL) return VS_ERR_HW_FAILED;
+        snprintf(id_dir_buf, sizeof(id_dir_buf), "%s/.gerenciador_senhas/pico_hosts", home);
+        id_dir = id_dir_buf;
+    }
+
+    VaultV2Container v;
+    if (vault_v2_init(&v) != 0) return VS_ERR_MEM;
+
+    hardware_v2_cand_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.expected_policy = HW_V2_POLICY_PICOV02M_STRICT;
+    req.port = port;
+    req.identity_dir = id_dir;
+    req.host_name = host_name;
+    memcpy(req.expected_dev_pub, expected_dev_pub, HARDWARE_V2_KEY_BYTES);
+    memcpy(req.vault_uuid, v.uuid, HARDWARE_V2_UUID_BYTES);
+    memcpy(req.vault_salt, v.master_salt, HARDWARE_V2_SALT_BYTES);
+    req.timeout_ms = HW_SESSION_TIMEOUT_MS;
+    req.phys_cb = s->phys_cb;
+    req.phys_user = s->phys_user;
+
+    uint8_t k_hw[HARDWARE_V2_KEY_BYTES];
+    int hw_rc = hardware_v2_candidate_get_khw(&req, k_hw, NULL);
+    if (hw_rc != HARDWARE_V2_OK) {
+        sodium_memzero(k_hw, sizeof(k_hw));
+        vault_v2_free(&v);
+        return map_hw_error(hw_rc);
+    }
+
+    uint8_t dek[KEY_WRAPPING_DEK_BYTES];
+    uint8_t rec_ent[BIP39_ENTROPY_BYTES];
+    uint8_t k_pwd[KEY_WRAPPING_KEK_BYTES];
+    uint8_t kek0[KEY_WRAPPING_KEK_BYTES];
+    uint8_t kek1[KEY_WRAPPING_KEK_BYTES];
+    uint8_t s0_salt[KEY_WRAPPING_SALT_BYTES];
+    uint8_t s1_salt[KEY_WRAPPING_SALT_BYTES];
+    uint8_t s0_nonce[KEY_WRAPPING_NONCE_BYTES];
+    uint8_t s1_nonce[KEY_WRAPPING_NONCE_BYTES];
+    uint8_t s0_wrap[KEY_WRAPPING_WRAPPED_BYTES];
+    uint8_t s1_wrap[KEY_WRAPPING_WRAPPED_BYTES];
+    uint8_t aad[VAULT_V2_SLOT_AAD_BYTES];
+    size_t aad_len = 0;
+    int rc = VS_ERR_AUTH_FAILED;
+
+    BancoDeDados empty_banco;
+    banco_inicializar(&empty_banco);
+    uint8_t *ser_payload = NULL;
+    size_t ser_len = 0;
+
+    if (key_wrapping_generate_dek(dek) == 0 &&
+        bip39_generate_entropy(rec_ent) == BIP39_OK &&
+        bip39_entropy_to_mnemonic(rec_ent, mnemonic_out, mnemonic_out_size) == BIP39_OK &&
+        crypto_pwhash(k_pwd, sizeof(k_pwd), master_password, strlen(master_password),
+                      v.master_salt, v.kdf_opslimit, (size_t)v.kdf_memlimit,
+                      crypto_pwhash_ALG_ARGON2ID13) == 0) {
+        randombytes_buf(s0_salt, sizeof(s0_salt));
+        randombytes_buf(s1_salt, sizeof(s1_salt));
+        if (key_wrapping_derive_kek_slot0(k_pwd, k_hw, sizeof(k_hw), s0_salt, kek0) == 0 &&
+            key_wrapping_derive_kek_slot1(rec_ent, s1_salt, kek1) == 0 &&
+            vault_v2_compute_slot_aad(&v, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD, aad, &aad_len) == 0 &&
+            key_wrapping_wrap(dek, kek0, aad, aad_len, s0_nonce, s0_wrap) == 0 &&
+            vault_v2_set_slot(&v, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD, s0_salt, s0_nonce, s0_wrap) == 0 &&
+            vault_v2_compute_slot_aad(&v, 1, VAULT_V2_SLOT_TYPE_RECOVERY_KEY, aad, &aad_len) == 0 &&
+            key_wrapping_wrap(dek, kek1, aad, aad_len, s1_nonce, s1_wrap) == 0 &&
+            vault_v2_set_slot(&v, 1, VAULT_V2_SLOT_TYPE_RECOVERY_KEY, s1_salt, s1_nonce, s1_wrap) == 0 &&
+            vault_v2_set_hw_identity(&v, dek, expected_dev_pub) == 0 &&
+            record_payload_v2_serialize(&empty_banco, &ser_payload, &ser_len) == RECORD_PAYLOAD_OK &&
+            vault_v2_encrypt_payload(&v, ser_payload, ser_len, dek) == 0) {
+            int lock_fd = acquire_vault_lock(base_dir);
+            if (lock_fd < 0) {
+                rc = VS_ERR_VAULT_LOCKED;
+            } else {
+                rc = atomic_write_and_verify_vault(base_dir, &v, NULL, NULL);
+                release_vault_lock(lock_fd);
+            }
+        }
+    }
+
+    if (ser_payload != NULL) {
+        sodium_memzero(ser_payload, ser_len);
+        free(ser_payload);
+    }
+    banco_liberar(&empty_banco);
+    sodium_memzero(dek, sizeof(dek));
+    sodium_memzero(rec_ent, sizeof(rec_ent));
+    sodium_memzero(k_pwd, sizeof(k_pwd));
+    sodium_memzero(k_hw, sizeof(k_hw));
+    sodium_memzero(kek0, sizeof(kek0));
+    sodium_memzero(kek1, sizeof(kek1));
+    vault_v2_free(&v);
+    if (rc != VS_OK) {
+        sodium_memzero(mnemonic_out, mnemonic_out_size);
+    }
+    return rc;
+}
+
 int vault_service_v2_reprovision_commit(VaultServiceV2Session *s) {
     if (s == NULL) return VS_ERR_NULL_PARAM;
     if (s->state != VS_STATE_REPROVISION_PENDING) return VS_ERR_INVALID_STATE;

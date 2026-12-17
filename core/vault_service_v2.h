@@ -221,6 +221,18 @@ int vault_service_v2_upgrade_hw_strict(VaultServiceV2Session *s,
                                        const char *confirm_password);
 
 /**
+ * @brief Cria um novo cofre V2 estrito (PICOV02M:01) do zero com Slot 0, Slot 1 (BIP-39) e Slot 2 (P_dev).
+ */
+int vault_service_v2_create_strict(VaultServiceV2Session *s,
+                                   const char *base_dir,
+                                   const char *port,
+                                   const uint8_t expected_dev_pub[32],
+                                   const char *master_password,
+                                   const char *confirm_password,
+                                   char *mnemonic_out,
+                                   size_t mnemonic_out_size);
+
+/**
  * @brief Confirma e persiste atomicamente o reprovisionamento do Slot 0 em disco.
  */
 int vault_service_v2_reprovision_commit(VaultServiceV2Session *s);

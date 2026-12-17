@@ -7,6 +7,7 @@ import com.cofre.service.VaultDashboardAdapter;
 import com.cofre.service.v2.AsyncVaultService;
 import com.cofre.service.v2.VaultStartupService;
 import com.cofre.service.v2.VaultV2Client;
+import com.cofre.ui.v2.CreateVaultV2Dialog;
 import com.cofre.ui.v2.HardwareStatusFormatter;
 import com.cofre.ui.v2.MigrationWizardDialog;
 import com.cofre.ui.v2.RecoveryWizardDialog;
@@ -175,6 +176,12 @@ public class MainApp extends Application {
         botaoMigrarV2.setVisible(false);
         botaoMigrarV2.setManaged(false);
 
+        Button botaoCriarCofreV2 = new Button("✨ Criar Novo Cofre V2 (PICOV02M)");
+        botaoCriarCofreV2.getStyleClass().add("btn-primary");
+        botaoCriarCofreV2.setMaxWidth(320);
+        botaoCriarCofreV2.setVisible(false);
+        botaoCriarCofreV2.setManaged(false);
+
         Button botaoReidentificar = new Button("🔁 Tentar Identificar Novamente");
         botaoReidentificar.getStyleClass().add("btn-secondary");
         botaoReidentificar.setMaxWidth(320);
@@ -242,12 +249,16 @@ public class MainApp extends Application {
 
                     boolean isV1 = (res.status() == VaultStartupService.StartupStatus.V1);
                     boolean isV2 = (res.status() == VaultStartupService.StartupStatus.V2);
+                    boolean isEmpty = (res.status() == VaultStartupService.StartupStatus.EMPTY);
                     boolean podeLogar = isV1 || isV2;
 
                     boxSenha.setVisible(podeLogar);
                     boxSenha.setManaged(podeLogar);
                     botaoEntrar.setVisible(podeLogar);
                     botaoEntrar.setManaged(podeLogar);
+
+                    botaoCriarCofreV2.setVisible(isEmpty);
+                    botaoCriarCofreV2.setManaged(isEmpty);
 
                     botaoMigrarV2.setVisible(isV1);
                     botaoMigrarV2.setManaged(isV1);
@@ -294,6 +305,11 @@ public class MainApp extends Application {
         botaoMigrarV2.setOnAction(e -> {
             limparCamposSenha.run();
             MigrationWizardDialog.show(palco, consultarStatusInicial);
+        });
+
+        botaoCriarCofreV2.setOnAction(e -> {
+            limparCamposSenha.run();
+            CreateVaultV2Dialog.show(palco, consultarStatusInicial);
         });
 
         Runnable acaoAutenticar = () -> {
@@ -430,7 +446,7 @@ public class MainApp extends Application {
 
         VBox cartaoCentral = new VBox(12,
                 labelIcone, labelTitulo, labelSubtitulo, labelStatusCofre, labelStatusPico,
-                boxSenha, spinnerAuth, botaoEntrar,
+                boxSenha, spinnerAuth, botaoEntrar, botaoCriarCofreV2,
                 botaoRecuperacao, botaoReprovisionar, botaoMigrarV2, botaoReidentificar);
         cartaoCentral.getStyleClass().add("card-pane");
         cartaoCentral.setAlignment(Pos.CENTER);

@@ -602,6 +602,42 @@ public final class VaultV2Client implements AutoCloseable {
         }
     }
 
+    public SecretBuffer createVaultStrict(SecretBuffer masterPassword, SecretBuffer confirmPassword, String pDevHex, String optionalPort)
+            throws VaultV2Exception {
+        if (masterPassword == null || masterPassword.isEmpty() || confirmPassword == null || pDevHex == null || pDevHex.length() != 64) {
+            throw new VaultV2Exception(IpcErrorCode.INVALID_INPUT, "Parâmetros inválidos para criar cofre V2");
+        }
+        lock.lock();
+        try {
+            ensureState(VaultSessionState.LOCKED);
+            byte[] pwB64 = masterPassword.toBase64Bytes();
+            byte[] confB64 = confirmPassword.toBase64Bytes();
+            byte[] phexB64 = encodeUtf8Base64(pDevHex);
+            byte[] portB64 = (optionalPort != null && !optionalPort.isBlank()) ? encodeUtf8Base64(optionalPort) : null;
+            try {
+                String resp = portB64 != null
+                        ? sendFrameAndReadSingle(DEFAULT_TX_TIMEOUT_MS, "VAULT_CREATE_STRICT", pwB64, confB64, phexB64, portB64)
+                        : sendFrameAndReadSingle(DEFAULT_TX_TIMEOUT_MS, "VAULT_CREATE_STRICT", pwB64, confB64, phexB64);
+                String wordsB64 = requireOkWithPayload(resp);
+                byte[] decoded = Base64.getDecoder().decode(wordsB64.getBytes(StandardCharsets.US_ASCII));
+                try {
+                    return SecretBuffer.fromUtf8Bytes(decoded);
+                } finally {
+                    Arrays.fill(decoded, (byte) 0);
+                }
+            } catch (IllegalArgumentException e) {
+                throw new VaultV2Exception(IpcErrorCode.MALFORMED_RESPONSE, "Recovery Key Base64 inválida", e);
+            } finally {
+                Arrays.fill(pwB64, (byte) 0);
+                Arrays.fill(confB64, (byte) 0);
+                Arrays.fill(phexB64, (byte) 0);
+                if (portB64 != null) Arrays.fill(portB64, (byte) 0);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public void prepareReprovisionStrict(SecretBuffer masterPassword, SecretBuffer confirmPassword, String pDevHex, String optionalPort)
             throws VaultV2Exception {
         if (masterPassword == null || confirmPassword == null || pDevHex == null || pDevHex.length() != 64) {

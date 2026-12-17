@@ -1174,6 +1174,38 @@ int ipc_v2_run_session(void) {
             sodium_memzero(pw, sizeof(pw));
             sodium_memzero(confirm, sizeof(confirm));
             sodium_memzero(p_dev, sizeof(p_dev));
+        } else if (strcmp(cmd, "VAULT_CREATE_STRICT") == 0 && (nfields == 4 || nfields == 5)) {
+            char pw[128] = {0}, confirm[128] = {0}, phex[65] = {0}, port[256] = {0}, base_dir[1024] = {0};
+            char mnemonic[BIP39_MAX_MNEMONIC_LEN] = {0};
+            uint8_t p_dev[32];
+            int ok = decode_b64_field(fields[1], pw, sizeof(pw)) &&
+                     decode_b64_field(fields[2], confirm, sizeof(confirm)) &&
+                     decode_b64_field(fields[3], phex, sizeof(phex)) &&
+                     ipc_hex_decode(phex, p_dev, 32u) &&
+                     (vault_service_v2_resolve_base_dir(base_dir, sizeof(base_dir)) == VS_OK);
+            if (ok) {
+                ok = (nfields == 5)
+                         ? decode_b64_field(fields[4], port, sizeof(port))
+                         : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK);
+            }
+            if (!ok) {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para VAULT_CREATE_STRICT");
+            } else {
+                int rc = vault_service_v2_create_strict(&session, base_dir, port, p_dev, pw, confirm,
+                                                        mnemonic, sizeof(mnemonic));
+                if (rc != VS_OK) {
+                    print_vs_error(rc, "Falha ao criar cofre V2 PICOV02M");
+                } else {
+                    printf("OK|");
+                    print_b64(mnemonic);
+                    printf("\n");
+                    fflush(stdout);
+                }
+            }
+            sodium_memzero(pw, sizeof(pw));
+            sodium_memzero(confirm, sizeof(confirm));
+            sodium_memzero(p_dev, sizeof(p_dev));
+            sodium_memzero(mnemonic, sizeof(mnemonic));
         } else if (strcmp(cmd, "REPROVISION_PREPARE_STRICT") == 0 && (nfields == 4 || nfields == 5)) {
             char pw[128] = {0}, confirm[128] = {0}, phex[65] = {0}, port[256] = {0};
             uint8_t p_dev[32];

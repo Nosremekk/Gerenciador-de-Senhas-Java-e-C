@@ -549,6 +549,24 @@ class VaultV2ClientTest {
     }
 
     @Test
+    void createVaultStrictReturnsMnemonic() throws Exception {
+        MockIpcTransport transport = new MockIpcTransport();
+        String pdev = "ef".repeat(32);
+        String words = "word1 word2 word3";
+        transport.enqueue("OK|PROTO_V2");
+        transport.enqueue("EVENT|WAIT_BOOTSEL|GET_KHW|10000", "EVENT|PHYS_DONE|GET_KHW", "OK|" + b64(words));
+
+        try (VaultV2Client client = new VaultV2Client(transport);
+             SecretBuffer p1 = SecretBuffer.fromCharSequence("MasterPass!1");
+             SecretBuffer p2 = SecretBuffer.fromCharSequence("MasterPass!1")) {
+            client.connect();
+            try (SecretBuffer rk = client.createVaultStrict(p1, p2, pdev, "/dev/ttyACM0")) {
+                assertArrayEquals(words.toCharArray(), rk.copyChars());
+            }
+        }
+    }
+
+    @Test
     void mapsGranularPicoErrorCodes() {
         assertEquals(IpcErrorCode.PHYS_TIMEOUT, IpcErrorCode.fromBackendCode("PHYS_TIMEOUT"));
         assertEquals(IpcErrorCode.PHYS_HELD, IpcErrorCode.fromBackendCode("PHYS_HELD"));

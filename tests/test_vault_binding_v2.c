@@ -511,12 +511,74 @@ static void test_upgrade_and_slot1_reprovision_strict(void) {
     rmdir(base_dir);
 }
 
+static void test_create_strict_vault(void) {
+    char btmpl[] = "/tmp/pico_vcreate_XXXXXX";
+    char *base_dir = mkdtemp(btmpl);
+    assert(base_dir != NULL);
+    char id_dir[256];
+    snprintf(id_dir, sizeof(id_dir), "%s/pico_hosts", base_dir);
+
+    uint8_t dev_priv[32], dev_pub[32], khw_root[32], host_pub[32];
+    randombytes_buf(dev_priv, 32u);
+    dev_priv[0] &= 248u; dev_priv[31] = (dev_priv[31] & 127u) | 64u;
+    assert(crypto_scalarmult_curve25519_base(dev_pub, dev_priv) == 0);
+    randombytes_buf(khw_root, 32u);
+    assert(pico_c_identity_generate_and_save(id_dir, "default", host_pub) == PICO_C_OK);
+
+    int mfd = posix_openpt(O_RDWR | O_NOCTTY);
+    assert(mfd >= 0 && grantpt(mfd) == 0 && unlockpt(mfd) == 0);
+    const char *sname = ptsname(mfd);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        responder_loop(mfd, dev_priv, dev_pub, host_pub, khw_root, 0);
+        close(mfd);
+        _exit(0);
+    }
+    close(mfd);
+
+    VaultServiceV2Session sess;
+    assert(vault_service_v2_session_init(&sess) == VS_OK);
+    assert(vault_service_v2_set_hw_client_config(&sess, id_dir, "default") == VS_OK);
+    char mnemonic[BIP39_MAX_MNEMONIC_LEN] = {0};
+    const char *pwd = "NovaSenhaCriacao!2026";
+    assert(vault_service_v2_create_strict(&sess, base_dir, sname, dev_pub, pwd, pwd,
+                                          mnemonic, sizeof(mnemonic)) == VS_OK);
+    assert(recovery_v2_validate_mnemonic(mnemonic) == RECOVERY_V2_OK);
+
+    /* Não pode sobrescrever cofre já existente */
+    assert(vault_service_v2_create_strict(&sess, base_dir, sname, dev_pub, pwd, pwd,
+                                          mnemonic, sizeof(mnemonic)) == VS_ERR_ALREADY_MIGRATED);
+
+    /* Desbloqueia normalmente via Slot 0 + PICOV02M */
+    assert(vault_service_v2_auth_hw(&sess, base_dir, sname, pwd) == VS_OK);
+    assert(sess.state == VS_STATE_UNLOCKED_HW);
+    vault_service_v2_session_cleanup(&sess);
+
+    /* Recuperação via Slot 1 também funciona */
+    assert(vault_service_v2_session_init(&sess) == VS_OK);
+    assert(vault_service_v2_recovery_unlock(&sess, base_dir, mnemonic) == VS_OK);
+    assert(sess.state == VS_STATE_UNLOCKED_RECOVERY);
+    vault_service_v2_session_cleanup(&sess);
+
+    kill(pid, SIGTERM);
+    waitpid(pid, NULL, 0);
+
+    char p2[512];
+    snprintf(p2, sizeof(p2), "%s/vault.dat", base_dir); unlink(p2);
+    snprintf(p2, sizeof(p2), "%s/default.id", id_dir); unlink(p2);
+    snprintf(p2, sizeof(p2), "%s/.vault.lock", base_dir); unlink(p2);
+    rmdir(id_dir);
+    rmdir(base_dir);
+}
+
 int main(void) {
     assert(sodium_init() >= 0);
     assert(noise_init() == NOISE_ERROR_NONE);
     test_slot2_unit();
     test_vault_service_strict_binding();
     test_upgrade_and_slot1_reprovision_strict();
-    printf("[OK] test_vault_binding_v2: vinculação P_dev, anti-downgrade, upgrade, reprovision e Slot 1 aprovados!\n");
+    test_create_strict_vault();
+    printf("[OK] test_vault_binding_v2: vinculação P_dev, anti-downgrade, upgrade, reprovision, create_strict e Slot 1 aprovados!\n");
     return 0;
 }
