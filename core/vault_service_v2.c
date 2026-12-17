@@ -331,6 +331,18 @@ int vault_service_v2_probe_hw(const char *port, int timeout_ms, int *out_version
     if (timeout_ms <= 0) timeout_ms = HW_PROBE_TIMEOUT_MS;
     *out_version = 0;
 
+    hardware_v2_detected_proto_t proto = HW_V2_PROTO_UNKNOWN;
+    if (hardware_v2_probe_protocol(port, (uint32_t)timeout_ms, &proto) == HARDWARE_V2_OK) {
+        if (proto == HW_V2_PROTO_PICOV02M || proto == HW_V2_PROTO_PICOV02_LEGACY) {
+            *out_version = 2;
+            return VS_OK;
+        }
+        if (proto == HW_V2_PROTO_V1_LEGACY) {
+            *out_version = 1;
+            return VS_OK;
+        }
+    }
+
     int ver = 0;
     int rc = hardware_v2_probe_version(port, timeout_ms, &ver);
     if (rc == HARDWARE_V2_OK) {

@@ -267,7 +267,7 @@ static int parse_int_strict(const char *s, int *out_val) {
  * MODO ONE-SHOT (--ipc-v2): Compatibilidade V1 integral + Status/Probe
  * ========================================================================= */
 int ipc_v2_run_oneshot(void) {
-    char comando[64] = {0};
+    char comando[512] = {0};
     if (fgets(comando, sizeof(comando), stdin) == NULL) {
         printf("ERR|PROTO_ERROR|Falha ao ler comando IPC\n");
         fflush(stdout);
@@ -292,10 +292,15 @@ int ipc_v2_run_oneshot(void) {
         return 0;
     }
 
-    if (strcmp(comando, "PROBE_HW") == 0) {
-        char port[256];
+    if (strcmp(comando, "PROBE_HW") == 0 || strncmp(comando, "PROBE_HW|", 9) == 0) {
+        char port[256] = {0};
         int ver = 0;
-        if (vault_service_v2_resolve_serial_port(port, sizeof(port)) != VS_OK) {
+        if (strncmp(comando, "PROBE_HW|", 9) == 0) {
+            if (!decode_b64_field(comando + 9, port, sizeof(port)) || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Porta serial invalida");
+                return 1;
+            }
+        } else if (vault_service_v2_resolve_serial_port(port, sizeof(port)) != VS_OK) {
             print_vs_error(VS_ERR_IO, "Porta serial invalida");
             return 1;
         }
