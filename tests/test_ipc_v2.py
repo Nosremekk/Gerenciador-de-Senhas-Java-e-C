@@ -319,6 +319,57 @@ def test_all():
         finally:
             sim_adv.stop()
 
+        # 10. Fase 3.10.4.1.3-D: VAULT_HW_POLICY, PROBE_PROTO, HW_CLIENT_CONFIG e PICO_INFO
+        sim_leg = PicoWSimulator(master_key=b"\xcc" * 32, mode="normal")
+        env["PICO_SERIAL_PORT"] = sim_leg.start()
+        try:
+            cli_d = SessionClient(env)
+            assert cli_d.cmd("VAULT_HW_POLICY") == "OK|LEGACY_UPGRADE_REQUIRED"
+            assert cli_d.cmd("PROBE_PROTO") == "OK|PICOV02_LEGACY"
+            id_dir = os.path.join(tmp_home, "pico_hosts_ipc")
+            assert cli_d.cmd(f"HW_CLIENT_CONFIG|{b64(id_dir)}|{b64('default')}") == "OK"
+            assert cli_d.close() == 0
+        finally:
+            sim_leg.stop()
+
+        # Mini responder PICOV02M:01 apenas para PROBE_PROTO e PICO_INFO via PTY
+        import pty, threading
+        mfd, sfd = pty.openpty()
+        sname = os.ttyname(sfd)
+        stop_ev = threading.Event()
+        fake_pub = bytes.fromhex("11" * 32)
+        def _cand_info_srv():
+            buf = b""
+            while not stop_ev.is_set():
+                r, _, _ = __import__("select").select([mfd], [], [], 0.05)
+                if not r:
+                    continue
+                chunk = os.read(mfd, 512)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    s = line.decode("ascii", errors="ignore").strip()
+                    if s == "INFO":
+                        pay = b"CANDIDATE_V2|STATE=READY|RNG_GEN=2|CFG_GEN=1|HOSTS=1|RATCHET_US=15000|LED=1|BOOTSEL=1"
+                        os.write(mfd, f"PICOV02M:01:INFO:{len(pay):04x}:{pay.hex()}\n".encode("ascii"))
+                    elif s == "PUBKEY":
+                        os.write(mfd, f"PICOV02M:01:PUBKEY:0020:{fake_pub.hex()}\n".encode("ascii"))
+        t_srv = threading.Thread(target=_cand_info_srv, daemon=True)
+        t_srv.start()
+        try:
+            cli_m = SessionClient(env)
+            assert cli_m.cmd(f"PROBE_PROTO|{b64(sname)}") == "OK|PICOV02M"
+            pinfo = cli_m.cmd(f"PICO_INFO|{b64(sname)}")
+            assert pinfo == f"OK|CANDIDATE_V2|READY|2|1|1|{fake_pub.hex()}", pinfo
+            assert cli_m.close() == 0
+        finally:
+            stop_ev.set()
+            t_srv.join(timeout=1.0)
+            os.close(sfd)
+            os.close(mfd)
+
     print("[SUCESSO] Todos os testes de integracao IPC V2 (--ipc-v2 e --session) passaram!")
 
 

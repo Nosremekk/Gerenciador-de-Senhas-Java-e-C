@@ -497,7 +497,7 @@ static void test_upgrade_and_slot1_reprovision_strict(void) {
     close(mfd1b);
     assert(vault_service_v2_session_init(&sess) == VS_OK);
     assert(vault_service_v2_set_hw_client_config(&sess, id_dir, "default") == VS_OK);
-    assert(vault_service_v2_auth_hw(&sess, base_dir, sname1b, pwd2) == VS_ERR_HW_FAILED);
+    assert(vault_service_v2_auth_hw(&sess, base_dir, sname1b, pwd2) == VS_ERR_HW_PIN_MISMATCH);
     vault_service_v2_session_cleanup(&sess);
     kill(pid1b, SIGTERM);
     waitpid(pid1b, NULL, 0);

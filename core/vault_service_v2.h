@@ -8,6 +8,7 @@
 #include "auditoria.h"
 #include "crypto_v2/vault_v2.h"
 #include "crypto_v2/recovery_key.h"
+#include "hardware_v2/hardware_v2.h"
 #include "recovery_v2/recovery_session.h"
 
 #define VS_OK                           0
@@ -32,6 +33,14 @@
 #define VS_ERR_ALREADY_MIGRATED        -19
 #define VS_ERR_READ_ONLY               -20
 #define VS_ERR_CONFLICT                -21
+#define VS_ERR_HW_PHYS_TIMEOUT         -22
+#define VS_ERR_HW_PHYS_HELD            -23
+#define VS_ERR_HW_PIN_MISMATCH         -24
+#define VS_ERR_HW_UNAUTH_HOST          -25
+#define VS_ERR_HW_POP_REQUIRED         -26
+#define VS_ERR_HW_NOT_PROVISIONED      -27
+#define VS_ERR_HW_TEST_FW_REJECTED     -28
+#define VS_ERR_HW_CRITICAL_FAIL        -29
 
 typedef enum {
     VS_STATE_LOCKED                 = 0,
@@ -51,6 +60,8 @@ typedef struct {
     char serial_port[256];
     char hw_identity_dir[1024];
     char hw_host_name[64];
+    hardware_v2_phys_cb_t phys_cb;
+    void *phys_user;
 
     /* Sessão V2 normal (Slot 0) */
     VaultV2Container vault;
@@ -102,6 +113,13 @@ int vault_service_v2_session_init(VaultServiceV2Session *s);
 int vault_service_v2_set_hw_client_config(VaultServiceV2Session *s,
                                           const char *identity_dir,
                                           const char *host_name);
+
+/**
+ * @brief Registra callback opcional para eventos de presença física (BOOTSEL).
+ */
+int vault_service_v2_set_phys_callback(VaultServiceV2Session *s,
+                                       hardware_v2_phys_cb_t cb,
+                                       void *user);
 
 /**
  * @brief Encerra e zera integralmente todos os segredos, locks e buffers da sessão.

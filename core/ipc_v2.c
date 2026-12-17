@@ -6,6 +6,9 @@
 #include "autenticacao.h"
 #include "auditoria.h"
 #include "transacao.h"
+#include "pico_c_client.h"
+#include "crypto_v2/vault_v2.h"
+#include "hardware_v2/hardware_v2.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -38,6 +41,14 @@ static const char *vs_err_code(int rc) {
         case VS_ERR_ALREADY_MIGRATED:       return "ALREADY_MIGRATED";
         case VS_ERR_READ_ONLY:              return "READ_ONLY";
         case VS_ERR_CONFLICT:               return "VAULT_CONFLICT";
+        case VS_ERR_HW_PHYS_TIMEOUT:        return "PHYS_TIMEOUT";
+        case VS_ERR_HW_PHYS_HELD:           return "PHYS_HELD";
+        case VS_ERR_HW_PIN_MISMATCH:        return "PIN_MISMATCH";
+        case VS_ERR_HW_UNAUTH_HOST:         return "UNAUTH_HOST";
+        case VS_ERR_HW_POP_REQUIRED:        return "POP_REQUIRED";
+        case VS_ERR_HW_NOT_PROVISIONED:     return "NOT_PROVISIONED";
+        case VS_ERR_HW_TEST_FW_REJECTED:    return "TEST_FW_REJECTED";
+        case VS_ERR_HW_CRITICAL_FAIL:       return "CRITICAL_FAIL";
         default:                            return "INTERNAL_ERROR";
     }
 }
@@ -45,6 +56,115 @@ static const char *vs_err_code(int rc) {
 static void print_vs_error(int rc, const char *detail) {
     printf("ERR|%s|%s\n", vs_err_code(rc), detail != NULL ? detail : "Erro na operacao");
     fflush(stdout);
+}
+
+static void ipc_hex_encode(const uint8_t *in, size_t len, char *out) {
+    static const char hx[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++) {
+        out[i * 2] = hx[(in[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = hx[in[i] & 0x0F];
+    }
+    out[len * 2] = '\0';
+}
+
+static int ipc_hex_decode(const char *hex, uint8_t *out, size_t n) {
+    if (hex == NULL || out == NULL || strlen(hex) != n * 2u) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned int v = 0;
+        if (sscanf(hex + i * 2u, "%02x", &v) != 1) return 0;
+        out[i] = (uint8_t)v;
+    }
+    return 1;
+}
+
+static void ipc_phys_cb(void *user,
+                        hardware_v2_phys_event_t evt,
+                        const char *operation,
+                        uint32_t timeout_ms) {
+    (void)user;
+    const char *op = (operation != NULL && operation[0] != '\0') ? operation : "HW_OP";
+    switch (evt) {
+        case HW_V2_PHYS_WAIT_START:
+            printf("EVENT|WAIT_BOOTSEL|%s|%u\n", op, timeout_ms);
+            break;
+        case HW_V2_PHYS_DONE:
+            printf("EVENT|PHYS_DONE|%s\n", op);
+            break;
+        case HW_V2_PHYS_TIMEOUT:
+            printf("EVENT|PHYS_TIMEOUT|%s\n", op);
+            break;
+        case HW_V2_PHYS_HELD:
+            printf("EVENT|PHYS_HELD|%s\n", op);
+            break;
+        case HW_V2_PHYS_DISCONNECTED:
+            printf("EVENT|PHYS_DISCONNECTED|%s\n", op);
+            break;
+        case HW_V2_PHYS_CANCELLED:
+            printf("EVENT|PHYS_CANCELLED|%s\n", op);
+            break;
+    }
+    fflush(stdout);
+}
+
+static void ipc_pico_phys_cb(void *user, pico_c_phys_event_t evt) {
+    const char *op = (const char *)user;
+    if (op == NULL) op = "PICO_OP";
+    switch (evt) {
+        case PICO_C_PHYS_EVT_WAIT_SINGLE:
+        case PICO_C_PHYS_EVT_WAIT_RESET_2X:
+            printf("EVENT|WAIT_BOOTSEL|%s|10000\n", op);
+            break;
+        case PICO_C_PHYS_EVT_DONE:
+            printf("EVENT|PHYS_DONE|%s\n", op);
+            break;
+        case PICO_C_PHYS_EVT_TIMEOUT:
+            printf("EVENT|PHYS_TIMEOUT|%s\n", op);
+            break;
+        case PICO_C_PHYS_EVT_HELD:
+            printf("EVENT|PHYS_HELD|%s\n", op);
+            break;
+        case PICO_C_PHYS_EVT_DISCONNECTED:
+            printf("EVENT|PHYS_DISCONNECTED|%s\n", op);
+            break;
+    }
+    fflush(stdout);
+}
+
+static int ipc_resolve_hw_client_cfg(const VaultServiceV2Session *s,
+                                     char *id_dir_out, size_t id_dir_sz,
+                                     const char **out_host_name) {
+    if (s != NULL && s->hw_identity_dir[0] != '\0') {
+        snprintf(id_dir_out, id_dir_sz, "%s", s->hw_identity_dir);
+    } else {
+        const char *home = getenv("HOME");
+        if (home == NULL || home[0] == '\0') return 0;
+        snprintf(id_dir_out, id_dir_sz, "%s/.gerenciador_senhas/pico_hosts", home);
+    }
+    *out_host_name = (s != NULL && s->hw_host_name[0] != '\0') ? s->hw_host_name : "default";
+    return 1;
+}
+
+static int map_pico_c_to_vs_err(pico_c_err_t err) {
+    switch (err) {
+        case PICO_C_OK: return VS_OK;
+        case PICO_C_ERR_IO:
+        case PICO_C_ERR_DISCONNECTED: return VS_ERR_HW_NOT_CONNECTED;
+        case PICO_C_ERR_TIMEOUT: return VS_ERR_HW_TIMEOUT;
+        case PICO_C_ERR_PHYS_TIMEOUT: return VS_ERR_HW_PHYS_TIMEOUT;
+        case PICO_C_ERR_PHYS_HELD: return VS_ERR_HW_PHYS_HELD;
+        case PICO_C_ERR_PIN_MISMATCH:
+        case PICO_C_ERR_UNPINNED: return VS_ERR_HW_PIN_MISMATCH;
+        case PICO_C_ERR_UNAUTH_HOST:
+        case PICO_C_ERR_FORBIDDEN: return VS_ERR_HW_UNAUTH_HOST;
+        case PICO_C_ERR_POP_REQUIRED: return VS_ERR_HW_POP_REQUIRED;
+        case PICO_C_ERR_NOT_PROVISIONED: return VS_ERR_HW_NOT_PROVISIONED;
+        case PICO_C_ERR_TEST_FW_REJECTED: return VS_ERR_HW_TEST_FW_REJECTED;
+        case PICO_C_ERR_DOWNGRADE: return VS_ERR_DOWNGRADE_REJECTED;
+        case PICO_C_ERR_CRITICAL_FAIL: return VS_ERR_HW_CRITICAL_FAIL;
+        case PICO_C_ERR_BAD_PARAM:
+        case PICO_C_ERR_STATE: return VS_ERR_INVALID_INPUT;
+        default: return VS_ERR_HW_FAILED;
+    }
 }
 
 static void print_b64(const char *str) {
@@ -630,6 +750,7 @@ int ipc_v2_run_session(void) {
     if (vault_service_v2_session_init(&session) != VS_OK) {
         return 1;
     }
+    vault_service_v2_set_phys_callback(&session, ipc_phys_cb, NULL);
 
     char line[IPC_V2_MAX_LINE_LEN];
     int too_large = 0;
@@ -932,6 +1053,342 @@ int ipc_v2_run_session(void) {
             else {
                 printf("OK\n");
                 fflush(stdout);
+            }
+        } else if (strcmp(cmd, "VAULT_HW_POLICY") == 0 && nfields == 1) {
+            char base_dir[1024];
+            int ver = 0;
+            int rc = vault_service_v2_resolve_base_dir(base_dir, sizeof(base_dir));
+            if (rc == VS_OK) rc = vault_service_v2_status(base_dir, &ver);
+            if (rc != VS_OK) {
+                print_vs_error(rc, "Falha ao consultar politica do cofre");
+            } else if (ver != 2) {
+                printf("OK|NONE\n");
+                fflush(stdout);
+            } else {
+                char vpath[1100];
+                snprintf(vpath, sizeof(vpath), "%s/vault.dat", base_dir);
+                FILE *fp = fopen(vpath, "rb");
+                if (!fp) {
+                    print_vs_error(VS_ERR_IO, "Falha ao abrir vault.dat");
+                } else {
+                    fseek(fp, 0, SEEK_END);
+                    long sz = ftell(fp);
+                    fseek(fp, 0, SEEK_SET);
+                    uint8_t *buf = (sz > 0) ? (uint8_t *)malloc((size_t)sz) : NULL;
+                    if (!buf || fread(buf, 1, (size_t)sz, fp) != (size_t)sz) {
+                        free(buf);
+                        fclose(fp);
+                        print_vs_error(VS_ERR_IO, "Falha ao ler vault.dat");
+                    } else {
+                        fclose(fp);
+                        VaultV2Container vc;
+                        if (vault_v2_deserialize(buf, (size_t)sz, &vc) != 0) {
+                            sodium_memzero(buf, (size_t)sz);
+                            free(buf);
+                            print_vs_error(VS_ERR_VAULT_CORRUPT, "Cofre V2 corrompido");
+                        } else {
+                            sodium_memzero(buf, (size_t)sz);
+                            free(buf);
+                            uint8_t p_dev[32];
+                            int has_strict = 0;
+                            if (vault_v2_get_hw_identity(&vc, p_dev, &has_strict) != 0) {
+                                print_vs_error(VS_ERR_VAULT_CORRUPT, "Slot 2 invalido");
+                            } else if (has_strict) {
+                                char phex[65];
+                                ipc_hex_encode(p_dev, 32u, phex);
+                                printf("OK|STRICT|%s\n", phex);
+                                fflush(stdout);
+                            } else {
+                                printf("OK|LEGACY_UPGRADE_REQUIRED\n");
+                                fflush(stdout);
+                            }
+                            sodium_memzero(p_dev, sizeof(p_dev));
+                            vault_v2_free(&vc);
+                        }
+                    }
+                }
+            }
+        } else if (strcmp(cmd, "PROBE_PROTO") == 0 && (nfields == 1 || nfields == 2)) {
+            char port[256] = {0};
+            int ok_port = (nfields == 2)
+                              ? decode_b64_field(fields[1], port, sizeof(port))
+                              : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK);
+            if (!ok_port || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Porta serial invalida");
+            } else {
+                hardware_v2_detected_proto_t proto = HW_V2_PROTO_UNKNOWN;
+                int hrc = hardware_v2_probe_protocol(port, 1500u, &proto);
+                if (hrc != HARDWARE_V2_OK) {
+                    print_vs_error(VS_ERR_HW_NOT_CONNECTED, "Falha ao sondar protocolo");
+                } else {
+                    const char *pname = "UNKNOWN";
+                    if (proto == HW_V2_PROTO_PICOV02M) pname = "PICOV02M";
+                    else if (proto == HW_V2_PROTO_PICOV02M_TEST) pname = "PICOV02M_TEST";
+                    else if (proto == HW_V2_PROTO_PICOV02_LEGACY) pname = "PICOV02_LEGACY";
+                    else if (proto == HW_V2_PROTO_V1_LEGACY) pname = "V1_LEGACY";
+                    printf("OK|%s\n", pname);
+                    fflush(stdout);
+                }
+            }
+        } else if (strcmp(cmd, "HW_CLIENT_CONFIG") == 0 && nfields == 3) {
+            char id_dir[1024] = {0};
+            char host_name[64] = {0};
+            if (!decode_b64_field(fields[1], id_dir, sizeof(id_dir)) ||
+                !decode_b64_field(fields[2], host_name, sizeof(host_name))) {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros Base64 invalidos");
+            } else {
+                int rc = vault_service_v2_set_hw_client_config(&session, id_dir, host_name);
+                if (rc != VS_OK) print_vs_error(rc, "Falha ao configurar cliente hardware");
+                else {
+                    printf("OK\n");
+                    fflush(stdout);
+                }
+            }
+        } else if (strcmp(cmd, "HW_UPGRADE_STRICT") == 0 && (nfields == 4 || nfields == 5)) {
+            char pw[128] = {0}, confirm[128] = {0}, phex[65] = {0}, port[256] = {0};
+            uint8_t p_dev[32];
+            int ok = decode_b64_field(fields[1], pw, sizeof(pw)) &&
+                     decode_b64_field(fields[2], confirm, sizeof(confirm)) &&
+                     decode_b64_field(fields[3], phex, sizeof(phex)) &&
+                     ipc_hex_decode(phex, p_dev, 32u);
+            if (ok) {
+                ok = (nfields == 5)
+                         ? decode_b64_field(fields[4], port, sizeof(port))
+                         : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK);
+            }
+            if (!ok) {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para HW_UPGRADE_STRICT");
+            } else {
+                int rc = vault_service_v2_upgrade_hw_strict(&session, port, p_dev, pw, confirm);
+                if (rc != VS_OK) print_vs_error(rc, "Falha ao atualizar cofre para PICOV02M");
+                else {
+                    printf("OK\n");
+                    fflush(stdout);
+                }
+            }
+            sodium_memzero(pw, sizeof(pw));
+            sodium_memzero(confirm, sizeof(confirm));
+            sodium_memzero(p_dev, sizeof(p_dev));
+        } else if (strcmp(cmd, "REPROVISION_PREPARE_STRICT") == 0 && (nfields == 4 || nfields == 5)) {
+            char pw[128] = {0}, confirm[128] = {0}, phex[65] = {0}, port[256] = {0};
+            uint8_t p_dev[32];
+            int ok = decode_b64_field(fields[1], pw, sizeof(pw)) &&
+                     decode_b64_field(fields[2], confirm, sizeof(confirm)) &&
+                     decode_b64_field(fields[3], phex, sizeof(phex)) &&
+                     ipc_hex_decode(phex, p_dev, 32u);
+            if (ok) {
+                ok = (nfields == 5)
+                         ? decode_b64_field(fields[4], port, sizeof(port))
+                         : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK);
+            }
+            if (!ok) {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para REPROVISION_PREPARE_STRICT");
+            } else {
+                int rc = vault_service_v2_reprovision_prepare_strict(&session, port, p_dev, pw, confirm);
+                if (rc != VS_OK) print_vs_error(rc, "Falha ao preparar reprovisionamento estrito");
+                else {
+                    printf("OK\n");
+                    fflush(stdout);
+                }
+            }
+            sodium_memzero(pw, sizeof(pw));
+            sodium_memzero(confirm, sizeof(confirm));
+            sodium_memzero(p_dev, sizeof(p_dev));
+        } else if (strcmp(cmd, "PICO_INFO") == 0 && (nfields == 1 || nfields == 2)) {
+            char port[256] = {0};
+            int ok_port = (nfields == 2)
+                              ? decode_b64_field(fields[1], port, sizeof(port))
+                              : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK);
+            if (!ok_port || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Porta serial invalida");
+            } else {
+                pico_c_client_t *cli = NULL;
+                pico_c_err_t perr = pico_c_client_create(&cli);
+                if (perr == PICO_C_OK) perr = pico_c_client_open(cli, port, 1500u);
+                pico_c_device_info_t dinfo;
+                memset(&dinfo, 0, sizeof(dinfo));
+                if (perr == PICO_C_OK) perr = pico_c_get_info(cli, &dinfo);
+                char phex[65] = {0};
+                if (perr == PICO_C_OK && strcmp(dinfo.fw_state, "READY") == 0) {
+                    uint8_t p_dev[32];
+                    if (pico_c_get_pubkey(cli, p_dev) == PICO_C_OK) {
+                        ipc_hex_encode(p_dev, 32u, phex);
+                    }
+                    sodium_memzero(p_dev, sizeof(p_dev));
+                }
+                pico_c_client_destroy(cli);
+                if (perr != PICO_C_OK) {
+                    print_vs_error(map_pico_c_to_vs_err(perr), pico_c_err_str(perr));
+                } else {
+                    printf("OK|%s|%s|%llu|%llu|%u|%s\n",
+                           dinfo.profile, dinfo.fw_state,
+                           (unsigned long long)dinfo.rng_gen,
+                           (unsigned long long)dinfo.cfg_gen,
+                           dinfo.hosts, phex);
+                    fflush(stdout);
+                }
+            }
+        } else if (strcmp(cmd, "PICO_PROVISION") == 0 && (nfields == 1 || nfields == 2)) {
+            char port[256] = {0}, id_dir[1024] = {0};
+            const char *host_name = NULL;
+            int ok_args = ((nfields == 2)
+                               ? decode_b64_field(fields[1], port, sizeof(port))
+                               : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK)) &&
+                          ipc_resolve_hw_client_cfg(&session, id_dir, sizeof(id_dir), &host_name);
+            if (!ok_args || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para PICO_PROVISION");
+            } else {
+                uint8_t host_pub[32], dev_pub[32];
+                pico_c_err_t perr = pico_c_identity_read_public(id_dir, host_name, host_pub);
+                if (perr != PICO_C_OK) {
+                    perr = pico_c_identity_generate_and_save(id_dir, host_name, host_pub);
+                }
+                pico_c_client_t *cli = NULL;
+                if (perr == PICO_C_OK) perr = pico_c_client_create(&cli);
+                if (perr == PICO_C_OK) {
+                    pico_c_client_set_phys_cb(cli, ipc_pico_phys_cb, "PROVISION");
+                    perr = pico_c_client_open(cli, port, 12000u);
+                }
+                if (perr == PICO_C_OK) {
+                    perr = pico_c_provision(cli, id_dir, host_name, host_name, dev_pub);
+                }
+                pico_c_client_destroy(cli);
+                if (perr != PICO_C_OK) {
+                    print_vs_error(map_pico_c_to_vs_err(perr), pico_c_err_str(perr));
+                } else {
+                    char phex[65], hhex[65];
+                    ipc_hex_encode(dev_pub, 32u, phex);
+                    ipc_hex_encode(host_pub, 32u, hhex);
+                    printf("OK|%s|%s\n", phex, hhex);
+                    fflush(stdout);
+                }
+                sodium_memzero(host_pub, sizeof(host_pub));
+                sodium_memzero(dev_pub, sizeof(dev_pub));
+            }
+        } else if (strcmp(cmd, "PICO_HOST_LIST") == 0 && (nfields == 1 || nfields == 2)) {
+            char port[256] = {0}, id_dir[1024] = {0};
+            const char *host_name = NULL;
+            int ok_args = ((nfields == 2)
+                               ? decode_b64_field(fields[1], port, sizeof(port))
+                               : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK)) &&
+                          ipc_resolve_hw_client_cfg(&session, id_dir, sizeof(id_dir), &host_name);
+            if (!ok_args || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para PICO_HOST_LIST");
+            } else {
+                pico_c_host_info_t hosts[PICO_C_MAX_HOSTS];
+                size_t count = 0;
+                pico_c_client_t *cli = NULL;
+                pico_c_err_t perr = pico_c_client_create(&cli);
+                if (perr == PICO_C_OK) perr = pico_c_client_open(cli, port, 3000u);
+                if (perr == PICO_C_OK) perr = pico_c_host_list(cli, id_dir, host_name, host_name, hosts, &count);
+                pico_c_client_destroy(cli);
+                if (perr != PICO_C_OK) {
+                    print_vs_error(map_pico_c_to_vs_err(perr), pico_c_err_str(perr));
+                } else {
+                    printf("OK\n");
+                    for (size_t i = 0; i < count; i++) {
+                        const char *rstr = (hosts[i].role == PICO_C_ROLE_ADMIN) ? "ADMIN" : "USER";
+                        const char *sstr = (hosts[i].status == 2u)
+                                               ? "ACTIVE"
+                                               : ((hosts[i].status == 1u) ? "PENDING_POP" : "REVOKED");
+                        printf("HOST|%u|%s|%s|%s\n", hosts[i].host_id, rstr, sstr, hosts[i].pub_prefix_hex);
+                    }
+                    printf("END\n");
+                    fflush(stdout);
+                }
+            }
+        } else if (strcmp(cmd, "PICO_HOST_ADD") == 0 && (nfields == 3 || nfields == 4)) {
+            char pub_hex[65] = {0}, role_str[16] = {0}, port[256] = {0}, id_dir[1024] = {0};
+            uint8_t new_pub[32];
+            const char *host_name = NULL;
+            int ok_args = decode_b64_field(fields[1], pub_hex, sizeof(pub_hex)) &&
+                          decode_b64_field(fields[2], role_str, sizeof(role_str)) &&
+                          ipc_hex_decode(pub_hex, new_pub, 32u) &&
+                          ((nfields == 4)
+                               ? decode_b64_field(fields[3], port, sizeof(port))
+                               : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK)) &&
+                          ipc_resolve_hw_client_cfg(&session, id_dir, sizeof(id_dir), &host_name);
+            pico_c_role_t role = PICO_C_ROLE_USER;
+            if (strcmp(role_str, "ADMIN") == 0) role = PICO_C_ROLE_ADMIN;
+            else if (strcmp(role_str, "USER") != 0) ok_args = 0;
+            if (!ok_args || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para PICO_HOST_ADD");
+            } else {
+                uint32_t new_id = 0;
+                pico_c_client_t *cli = NULL;
+                pico_c_err_t perr = pico_c_client_create(&cli);
+                if (perr == PICO_C_OK) {
+                    pico_c_client_set_phys_cb(cli, ipc_pico_phys_cb, "HOST_ADD");
+                    perr = pico_c_client_open(cli, port, 12000u);
+                }
+                if (perr == PICO_C_OK) {
+                    perr = pico_c_host_add(cli, id_dir, host_name, host_name, role, new_pub, &new_id);
+                }
+                pico_c_client_destroy(cli);
+                if (perr != PICO_C_OK) {
+                    print_vs_error(map_pico_c_to_vs_err(perr), pico_c_err_str(perr));
+                } else {
+                    printf("OK|%u\n", new_id);
+                    fflush(stdout);
+                }
+            }
+            sodium_memzero(new_pub, sizeof(new_pub));
+        } else if (strcmp(cmd, "PICO_HOST_REVOKE") == 0 && (nfields == 2 || nfields == 3)) {
+            char id_str[16] = {0}, port[256] = {0}, id_dir[1024] = {0};
+            const char *host_name = NULL;
+            int ok_args = decode_b64_field(fields[1], id_str, sizeof(id_str)) &&
+                          ((nfields == 3)
+                               ? decode_b64_field(fields[2], port, sizeof(port))
+                               : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK)) &&
+                          ipc_resolve_hw_client_cfg(&session, id_dir, sizeof(id_dir), &host_name);
+            char *endp = NULL;
+            unsigned long target_id = ok_args ? strtoul(id_str, &endp, 10) : 0ul;
+            if (!ok_args || id_str[0] == '\0' || endp == NULL || *endp != '\0' || target_id == 0ul) {
+                print_vs_error(VS_ERR_INVALID_INPUT, "ID invalido para PICO_HOST_REVOKE");
+            } else {
+                pico_c_client_t *cli = NULL;
+                pico_c_err_t perr = pico_c_client_create(&cli);
+                if (perr == PICO_C_OK) {
+                    pico_c_client_set_phys_cb(cli, ipc_pico_phys_cb, "HOST_REVOKE");
+                    perr = pico_c_client_open(cli, port, 12000u);
+                }
+                if (perr == PICO_C_OK) {
+                    perr = pico_c_host_revoke(cli, id_dir, host_name, host_name, (uint32_t)target_id);
+                }
+                pico_c_client_destroy(cli);
+                if (perr != PICO_C_OK) {
+                    print_vs_error(map_pico_c_to_vs_err(perr), pico_c_err_str(perr));
+                } else {
+                    printf("OK\n");
+                    fflush(stdout);
+                }
+            }
+        } else if (strcmp(cmd, "PICO_CONFIRM_POP") == 0 && (nfields == 1 || nfields == 2)) {
+            char port[256] = {0}, id_dir[1024] = {0};
+            const char *host_name = NULL;
+            int ok_args = ((nfields == 2)
+                               ? decode_b64_field(fields[1], port, sizeof(port))
+                               : (vault_service_v2_resolve_serial_port(port, sizeof(port)) == VS_OK)) &&
+                          ipc_resolve_hw_client_cfg(&session, id_dir, sizeof(id_dir), &host_name);
+            if (!ok_args || port[0] == '\0') {
+                print_vs_error(VS_ERR_INVALID_INPUT, "Parametros invalidos para PICO_CONFIRM_POP");
+            } else {
+                pico_c_client_t *cli = NULL;
+                pico_c_err_t perr = pico_c_client_create(&cli);
+                if (perr == PICO_C_OK) {
+                    pico_c_client_set_phys_cb(cli, ipc_pico_phys_cb, "CONFIRM_POP");
+                    perr = pico_c_client_open(cli, port, 12000u);
+                }
+                if (perr == PICO_C_OK) {
+                    perr = pico_c_confirm_pop(cli, id_dir, host_name, host_name);
+                }
+                pico_c_client_destroy(cli);
+                if (perr != PICO_C_OK) {
+                    print_vs_error(map_pico_c_to_vs_err(perr), pico_c_err_str(perr));
+                } else {
+                    printf("OK\n");
+                    fflush(stdout);
+                }
             }
         } else {
             printf("ERR|PROTO_ERROR|Comando desconhecido ou numero de argumentos invalido\n");

@@ -223,12 +223,18 @@ static int atomic_write_and_verify_vault(const char *base_dir,
 static int map_hw_error(int hw_rc) {
     switch (hw_rc) {
         case HARDWARE_V2_OK:                    return VS_OK;
-        case HARDWARE_V2_ERR_TIMEOUT:
-        case HARDWARE_V2_ERR_PHYS_TIMEOUT:      return VS_ERR_HW_TIMEOUT;
+        case HARDWARE_V2_ERR_TIMEOUT:           return VS_ERR_HW_TIMEOUT;
+        case HARDWARE_V2_ERR_PHYS_TIMEOUT:      return VS_ERR_HW_PHYS_TIMEOUT;
+        case HARDWARE_V2_ERR_PHYS_HELD:         return VS_ERR_HW_PHYS_HELD;
+        case HARDWARE_V2_ERR_PIN_MISMATCH:      return VS_ERR_HW_PIN_MISMATCH;
+        case HARDWARE_V2_ERR_UNAUTH_HOST:       return VS_ERR_HW_UNAUTH_HOST;
+        case HARDWARE_V2_ERR_POP_REQUIRED:      return VS_ERR_HW_POP_REQUIRED;
+        case HARDWARE_V2_ERR_NOT_PROVISIONED:   return VS_ERR_HW_NOT_PROVISIONED;
+        case HARDWARE_V2_ERR_CRITICAL_FAIL:     return VS_ERR_HW_CRITICAL_FAIL;
         case HARDWARE_V2_ERR_OPEN_FAILED:
         case HARDWARE_V2_ERR_DISCONNECTED:      return VS_ERR_HW_NOT_CONNECTED;
         case HARDWARE_V2_ERR_DOWNGRADE_REJECTED:return VS_ERR_DOWNGRADE_REJECTED;
-        case HARDWARE_V2_ERR_TEST_FW_REJECTED:  return VS_ERR_HW_VERSION_MISMATCH;
+        case HARDWARE_V2_ERR_TEST_FW_REJECTED:  return VS_ERR_HW_TEST_FW_REJECTED;
         case HARDWARE_V2_ERR_AUTH_FAILED:       return VS_ERR_AUTH_FAILED;
         default:                                return VS_ERR_HW_FAILED;
     }
@@ -358,6 +364,15 @@ int vault_service_v2_set_hw_client_config(VaultServiceV2Session *s,
     return VS_OK;
 }
 
+int vault_service_v2_set_phys_callback(VaultServiceV2Session *s,
+                                       hardware_v2_phys_cb_t cb,
+                                       void *user) {
+    if (s == NULL) return VS_ERR_NULL_PARAM;
+    s->phys_cb = cb;
+    s->phys_user = user;
+    return VS_OK;
+}
+
 static void clear_unlocked_data(VaultServiceV2Session *s) {
     if (s == NULL) return;
     if (s->has_banco) {
@@ -484,6 +499,10 @@ static int derive_slot0_kek_for_vault(const VaultServiceV2Session *s,
         memcpy(req.vault_uuid, vault->uuid, HARDWARE_V2_UUID_BYTES);
         memcpy(req.vault_salt, vault->master_salt, HARDWARE_V2_SALT_BYTES);
         req.timeout_ms = HW_SESSION_TIMEOUT_MS;
+        if (s != NULL) {
+            req.phys_cb = s->phys_cb;
+            req.phys_user = s->phys_user;
+        }
         hw_rc = hardware_v2_candidate_get_khw(&req, k_hw, NULL);
     } else {
         hw_rc = hardware_v2_perform_session(port, NULL,
@@ -1147,6 +1166,8 @@ int vault_service_v2_upgrade_hw_strict(VaultServiceV2Session *s,
     memcpy(req.vault_uuid, src_vault->uuid, HARDWARE_V2_UUID_BYTES);
     memcpy(req.vault_salt, src_vault->master_salt, HARDWARE_V2_SALT_BYTES);
     req.timeout_ms = HW_SESSION_TIMEOUT_MS;
+    req.phys_cb = s->phys_cb;
+    req.phys_user = s->phys_user;
 
     uint8_t new_k_hw[HARDWARE_V2_KEY_BYTES];
     int hw_rc = hardware_v2_candidate_get_khw(&req, new_k_hw, NULL);
