@@ -18,8 +18,8 @@
 
 ## 2. Etapas Incrementais Propostas
 
-- **3.10.4.1.3-A — Integração do cliente C ao backend de hardware**:
-  - Integrar `clients/pico_c/` ao `core/Makefile` (linkando `Noise-C` e `libsodium`), habilitar `GET_KHW` no perfil `CANDIDATE` e adaptar `hardware_v2.c` para despachar `PICOV02M:01` sem quebrar testes unitários existentes.
+- **3.10.4.1.3-A — Integração do cliente C ao backend de hardware (CONCLUÍDA em 2026-12-17):**
+  - Integrado `clients/pico_c/libpico_c.a` ao `core/Makefile` (linkando `Noise-C` PIC e `libsodium`), habilitado `GET_KHW` no perfil `CANDIDATE`, implementado `core/hardware_v2/hardware_v2_candidate.c` e validado com `test_hardware_v2_candidate` (ASan/UBSan/LSan/PTY) e no Raspberry Pi Pico físico. Ver [phase-3.10.4.1.3-a-hardware-backend-integration.md](file:///home/vini/Gerenciador%20de%20Senhas%20Completo/docs/phase-3.10.4.1.3-a-hardware-backend-integration.md).
 - **3.10.4.1.3-B — Integração criptográfica e compatibilidade do cofre V2**:
   - Vincular `P_dev` ao cofre V2 (extensão/metadado autenticado sem quebrar `Slot 1` BIP-39) e validar `key_wrapping_derive_kek_slot0()` com o `K_hw` derivado por cofre.
 - **3.10.4.1.3-C — Recuperação, reprovisionamento e migração**:

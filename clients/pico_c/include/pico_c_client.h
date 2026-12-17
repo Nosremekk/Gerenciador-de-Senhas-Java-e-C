@@ -46,7 +46,9 @@ typedef enum {
     PICO_C_ERR_STORAGE = -20,
     PICO_C_ERR_SYMLINK = -21,
     PICO_C_ERR_BUSY = -22,
-    PICO_C_ERR_KHW_DISABLED = -23
+    PICO_C_ERR_KHW_DISABLED = -23,
+    PICO_C_ERR_TEST_FW_REJECTED = -24,
+    PICO_C_ERR_CRITICAL_FAIL = -25
 } pico_c_err_t;
 
 typedef enum {
@@ -175,7 +177,16 @@ pico_c_err_t pico_c_host_revoke(pico_c_client_t *client,
                                 const char *pin_alias,
                                 uint32_t target_host_id);
 
-/* Interface candidata GET_KHW por cofre (apenas perfil CANDIDATE_TEST_SYNTH retorna derivação descartável) */
+/* Interface operacional candidata GET_KHW por cofre (rejeita CANDIDATE_TEST_SYNTH) */
+pico_c_err_t pico_c_get_khw(pico_c_client_t *client,
+                            const char *identity_dir,
+                            const char *host_name,
+                            const uint8_t expected_dev_pub[PICO_C_KEY_BYTES],
+                            const uint8_t vault_uuid[PICO_C_UUID_BYTES],
+                            const uint8_t vault_salt[PICO_C_SALT_BYTES],
+                            uint8_t out_khw[PICO_C_KEY_BYTES]);
+
+/* Interface de teste GET_KHW por cofre (aceita CANDIDATE_TEST_SYNTH via pinning) */
 pico_c_err_t pico_c_get_khw_test(pico_c_client_t *client,
                                  const char *identity_dir,
                                  const char *host_name,

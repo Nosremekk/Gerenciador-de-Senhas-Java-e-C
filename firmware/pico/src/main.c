@@ -171,14 +171,7 @@ static int ops_format_host_list(void *u, uint32_t caller_id, uint8_t caller_role
 }
 static int ops_get_khw(void *u, const uint8_t vault_uuid[16], const uint8_t vault_salt[32], uint8_t o[32]) {
     (void)u;
-#if defined(PROFILE_CANDIDATE_TEST_SYNTH) && (PROFILE_CANDIDATE_TEST_SYNTH == 1)
     return (pico_khw_derive_vault_factor(g_cfg_rec.khw_root, vault_uuid, vault_salt, o) == PICO_DRBG_OK) ? 0 : -1;
-#else
-    (void)vault_uuid;
-    (void)vault_salt;
-    (void)o;
-    return -1;
-#endif
 }
 static pico_phys_status_t ops_wait_phys(void *u, uint32_t timeout_ms) {
     (void)u;

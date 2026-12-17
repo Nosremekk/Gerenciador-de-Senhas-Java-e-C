@@ -1,14 +1,18 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -I. -Icrypto_v2 -Ihardware_v2 -Irecovery_v2 -Imigration_v2 $(shell pkg-config --cflags libsodium)
+NOISE_C_DIR ?= $(HOME)/.cache/pico-noise-nk-deps/noise-c
+NOISE_C_LIB ?= $(shell ls "$(HOME)/.cache/pico-noise-nk-deps/build-pic/libnoiseprotocol.a" 2>/dev/null || find "$(HOME)/.cache/pico-noise-nk-deps" -name "libnoiseprotocol.a" 2>/dev/null | head -n 1)
+PICO_C_LIB = ../clients/pico_c/libpico_c.a
+CFLAGS = -Wall -Wextra -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -I. -Icrypto_v2 -Ihardware_v2 -Irecovery_v2 -Imigration_v2 -I../clients/pico_c/include $(shell pkg-config --cflags libsodium)
 LDFLAGS = -Wl,-z,relro,-z,now -Wl,-z,noexecstack -pie
 LIBS = $(shell pkg-config --libs libsodium)
+HW_EXT_LIBS = $(PICO_C_LIB) "$(NOISE_C_LIB)" $(LIBS)
 PREFIX ?= $(HOME)/.local/bin
 TARGET = gerenciador_senhas
 TEST_TARGET = ../tests/test_crypto_v2
 
 CRYPTO_V2_OBJS = crypto_v2/hkdf.o crypto_v2/recovery_key.o crypto_v2/key_wrapping.o crypto_v2/vault_v2.o
 RECORD_V2_OBJS = crypto_v2/record_payload_v2.o
-HARDWARE_V2_OBJS = hardware_v2/protocol_v2.o hardware_v2/serial_transport_v2.o hardware_v2/hardware_v2.o
+HARDWARE_V2_OBJS = hardware_v2/protocol_v2.o hardware_v2/serial_transport_v2.o hardware_v2/hardware_v2.o hardware_v2/hardware_v2_candidate.o
 RECOVERY_V2_OBJS = recovery_v2/recovery.o recovery_v2/recovery_session.o recovery_v2/reprovision.o
 MIGRATION_V2_OBJS = migration_v2/migration_journal.o migration_v2/migration.o
 V1_SUPPORT_OBJS = registro.o hardware.o util.o
@@ -25,8 +29,11 @@ ALL_MAIN_OBJS = main.o registro.o arquivo.o autenticacao.o operacoes.o util.o au
 
 all: $(TARGET)
 
-$(TARGET): $(ALL_MAIN_OBJS)
-	$(CC) $(CFLAGS) $(ALL_MAIN_OBJS) -o $(TARGET) $(LDFLAGS) $(LIBS)
+$(TARGET): $(ALL_MAIN_OBJS) $(PICO_C_LIB)
+	$(CC) $(CFLAGS) $(ALL_MAIN_OBJS) -o $(TARGET) $(LDFLAGS) $(HW_EXT_LIBS)
+
+$(PICO_C_LIB):
+	$(MAKE) -C ../clients/pico_c libpico_c.a
 
 sanitize: CFLAGS += -fsanitize=address,undefined -g
 sanitize: LDFLAGS += -fsanitize=address,undefined
@@ -102,27 +109,35 @@ test_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
 test_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
 test_v2_sanitize: test_v2
 
-test_hw_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS)
-	$(CC) $(CFLAGS) ../tests/test_hardware_v2_c.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) -o $(TEST_HW_TARGET) $(LDFLAGS) $(LIBS)
+test_hw_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(PICO_C_LIB)
+	$(CC) $(CFLAGS) ../tests/test_hardware_v2_c.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) -o $(TEST_HW_TARGET) $(LDFLAGS) $(HW_EXT_LIBS)
 	$(TEST_HW_TARGET)
 
 test_hw_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
 test_hw_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
 test_hw_v2_sanitize: test_hw_v2
 
-test_recovery_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS)
-	$(CC) $(CFLAGS) ../tests/test_recovery_v2.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(TEST_RECOVERY_TARGET) $(LDFLAGS) $(LIBS)
+test_hw_v2_candidate: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(PICO_C_LIB)
+	$(CC) $(CFLAGS) -I"$(NOISE_C_DIR)/include" ../tests/test_hardware_v2_candidate.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) -o ../tests/test_hardware_v2_candidate $(LDFLAGS) $(HW_EXT_LIBS)
+	../tests/test_hardware_v2_candidate
+
+test_hw_v2_candidate_sanitize: CFLAGS += -fsanitize=address,undefined,leak -g
+test_hw_v2_candidate_sanitize: LDFLAGS += -fsanitize=address,undefined,leak
+test_hw_v2_candidate_sanitize: test_hw_v2_candidate
+
+test_recovery_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) $(PICO_C_LIB)
+	$(CC) $(CFLAGS) ../tests/test_recovery_v2.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(TEST_RECOVERY_TARGET) $(LDFLAGS) $(HW_EXT_LIBS)
 	$(TEST_RECOVERY_TARGET)
 
 test_recovery_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g
 test_recovery_v2_sanitize: LDFLAGS += -fsanitize=address,undefined
 test_recovery_v2_sanitize: test_recovery_v2
 
-crash_helper: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS)
-	$(CC) $(CFLAGS) ../tests/helper_crash_reprovision.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(CRASH_HELPER_TARGET) $(LDFLAGS) $(LIBS)
+crash_helper: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) $(PICO_C_LIB)
+	$(CC) $(CFLAGS) ../tests/helper_crash_reprovision.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(CRASH_HELPER_TARGET) $(LDFLAGS) $(HW_EXT_LIBS)
 
-test_migration_v2: clean_v2 $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS)
-	$(CC) $(CFLAGS) ../tests/test_migration_v2.c $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) -o $(TEST_MIGRATION_TARGET) $(LDFLAGS) $(LIBS)
+test_migration_v2: clean_v2 $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) $(PICO_C_LIB)
+	$(CC) $(CFLAGS) ../tests/test_migration_v2.c $(V1_SUPPORT_OBJS) $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) -o $(TEST_MIGRATION_TARGET) $(LDFLAGS) $(HW_EXT_LIBS)
 	$(TEST_MIGRATION_TARGET)
 
 test_migration_v2_sanitize: CFLAGS += -fsanitize=address,undefined -g

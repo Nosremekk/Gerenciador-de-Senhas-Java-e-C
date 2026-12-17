@@ -48,6 +48,8 @@ const char *pico_c_err_str(pico_c_err_t err) {
         case PICO_C_ERR_SYMLINK: return "SYMLINK_REJECTED";
         case PICO_C_ERR_BUSY: return "DEVICE_BUSY";
         case PICO_C_ERR_KHW_DISABLED: return "KHW_DISABLED_PHASE_B";
+        case PICO_C_ERR_TEST_FW_REJECTED: return "TEST_FIRMWARE_REJECTED";
+        case PICO_C_ERR_CRITICAL_FAIL: return "CRITICAL_FAIL";
     }
     return "UNKNOWN";
 }
@@ -79,6 +81,7 @@ static pico_c_err_t map_device_err(const char *msg) {
     if (strcmp(msg, "ALREADY_PROVISIONED") == 0) return PICO_C_ERR_ALREADY_PROVISIONED;
     if (strcmp(msg, "KHW_DISABLED_PHASE_B") == 0) return PICO_C_ERR_KHW_DISABLED;
     if (strcmp(msg, "BAD_KHW_PARAM") == 0) return PICO_C_ERR_BAD_PARAM;
+    if (strcmp(msg, "CRITICAL_FAIL") == 0) return PICO_C_ERR_CRITICAL_FAIL;
     return PICO_C_ERR_DEVICE_ERR;
 }
 
@@ -230,16 +233,18 @@ pico_c_err_t pico_c_get_pubkey(pico_c_client_t *client, uint8_t out_dev_pub[PICO
     return PICO_C_OK;
 }
 
-static pico_c_err_t run_authenticated_op(pico_c_client_t *c,
-                                         const char *identity_dir,
-                                         const char *host_name,
-                                         const char *pin_alias,
-                                         const char *op_str,
-                                         bool needs_phys,
-                                         uint8_t *resp_plain_out,
-                                         size_t resp_cap,
-                                         size_t *resp_len_out) {
-    if (!c || !identity_dir || !host_name || !pin_alias || !op_str || !resp_plain_out || !resp_len_out) {
+static pico_c_err_t run_authenticated_op_with_pub(pico_c_client_t *c,
+                                                  const char *identity_dir,
+                                                  const char *host_name,
+                                                  const uint8_t expected_dev_pub[PICO_C_KEY_BYTES],
+                                                  const char *op_str,
+                                                  bool needs_phys,
+                                                  uint8_t *resp_plain_out,
+                                                  size_t resp_cap,
+                                                  size_t *resp_len_out) {
+    if (!c || !identity_dir || !host_name || !expected_dev_pub ||
+        pico_c_is_all_zero(expected_dev_pub, PICO_C_KEY_BYTES) ||
+        !op_str || !resp_plain_out || !resp_len_out) {
         return PICO_C_ERR_BAD_PARAM;
     }
     if (!c->transport.is_open || c->state == PICO_C_ST_ERROR || c->state == PICO_C_ST_DISCONNECTED) {
@@ -249,13 +254,9 @@ static pico_c_err_t run_authenticated_op(pico_c_client_t *c,
     uint64_t t_op0 = pico_c_now_us();
 
     uint8_t pinned_pub[32], live_pub[32];
-    pico_c_err_t err = pico_c_pin_load(identity_dir, pin_alias, pinned_pub);
-    if (err != PICO_C_OK) {
-        c->state = PICO_C_ST_ERROR;
-        return err;
-    }
+    memcpy(pinned_pub, expected_dev_pub, 32u);
 
-    err = pico_c_get_pubkey(c, live_pub);
+    pico_c_err_t err = pico_c_get_pubkey(c, live_pub);
     if (err != PICO_C_OK) {
         pico_c_memzero(pinned_pub, sizeof(pinned_pub));
         return err;
@@ -438,6 +439,28 @@ static pico_c_err_t run_authenticated_op(pico_c_client_t *c,
     c->metrics.op_total_us = pico_c_now_us() - t_op0;
     c->state = PICO_C_ST_DEVICE_IDENTIFIED;
     return PICO_C_OK;
+}
+
+static pico_c_err_t run_authenticated_op(pico_c_client_t *c,
+                                         const char *identity_dir,
+                                         const char *host_name,
+                                         const char *pin_alias,
+                                         const char *op_str,
+                                         bool needs_phys,
+                                         uint8_t *resp_plain_out,
+                                         size_t resp_cap,
+                                         size_t *resp_len_out) {
+    if (!c || !identity_dir || !pin_alias) return PICO_C_ERR_BAD_PARAM;
+    uint8_t pinned_pub[32];
+    pico_c_err_t err = pico_c_pin_load(identity_dir, pin_alias, pinned_pub);
+    if (err != PICO_C_OK) {
+        c->state = PICO_C_ST_ERROR;
+        return err;
+    }
+    err = run_authenticated_op_with_pub(c, identity_dir, host_name, pinned_pub, op_str,
+                                        needs_phys, resp_plain_out, resp_cap, resp_len_out);
+    pico_c_memzero(pinned_pub, sizeof(pinned_pub));
+    return err;
 }
 
 pico_c_err_t pico_c_provision(pico_c_client_t *client,
@@ -633,6 +656,75 @@ pico_c_err_t pico_c_host_revoke(pico_c_client_t *client,
     if (sscanf((const char *)resp, "REVOKED:%lu", &id) != 1 || (uint32_t)id != target_host_id) {
         return PICO_C_ERR_FRAMING;
     }
+    return PICO_C_OK;
+}
+
+pico_c_err_t pico_c_get_khw(pico_c_client_t *client,
+                            const char *identity_dir,
+                            const char *host_name,
+                            const uint8_t expected_dev_pub[PICO_C_KEY_BYTES],
+                            const uint8_t vault_uuid[PICO_C_UUID_BYTES],
+                            const uint8_t vault_salt[PICO_C_SALT_BYTES],
+                            uint8_t out_khw[PICO_C_KEY_BYTES]) {
+    if (!out_khw) return PICO_C_ERR_BAD_PARAM;
+    pico_c_memzero(out_khw, PICO_C_KEY_BYTES);
+
+    if (!client || !identity_dir || !host_name || !expected_dev_pub ||
+        !vault_uuid || !vault_salt ||
+        pico_c_is_all_zero(expected_dev_pub, PICO_C_KEY_BYTES) ||
+        pico_c_is_all_zero(vault_uuid, PICO_C_UUID_BYTES) ||
+        pico_c_is_all_zero(vault_salt, PICO_C_SALT_BYTES)) {
+        return PICO_C_ERR_BAD_PARAM;
+    }
+
+    pico_c_device_info_t info;
+    pico_c_err_t err = pico_c_get_info(client, &info);
+    if (err != PICO_C_OK) return err;
+
+    if (strcmp(info.profile, "CANDIDATE_TEST_SYNTH") == 0) {
+        client->state = PICO_C_ST_ERROR;
+        return PICO_C_ERR_TEST_FW_REJECTED;
+    }
+    if (strcmp(info.profile, "CANDIDATE_V2") != 0) {
+        client->state = PICO_C_ST_ERROR;
+        return PICO_C_ERR_DOWNGRADE;
+    }
+    if (strcmp(info.fw_state, "CRITICAL_FAIL") == 0) {
+        client->state = PICO_C_ST_ERROR;
+        return PICO_C_ERR_CRITICAL_FAIL;
+    }
+    if (strcmp(info.fw_state, "UNPROVISIONED") == 0) {
+        client->state = PICO_C_ST_ERROR;
+        return PICO_C_ERR_NOT_PROVISIONED;
+    }
+    if (strcmp(info.fw_state, "READY") != 0) {
+        client->state = PICO_C_ST_ERROR;
+        return PICO_C_ERR_STATE;
+    }
+
+    char op[128];
+    memcpy(op, "GET_KHW:", 8u);
+    pico_c_hex_encode(vault_uuid, PICO_C_UUID_BYTES, op + 8u);
+    op[8u + 32u] = ':';
+    pico_c_hex_encode(vault_salt, PICO_C_SALT_BYTES, op + 8u + 32u + 1u);
+
+    uint8_t resp[PICO_C_MAX_PAYLOAD];
+    size_t rlen = 0u;
+    err = run_authenticated_op_with_pub(client, identity_dir, host_name, expected_dev_pub,
+                                        op, true, resp, sizeof(resp), &rlen);
+    pico_c_memzero(op, sizeof(op));
+    if (err != PICO_C_OK) {
+        pico_c_memzero(resp, sizeof(resp));
+        pico_c_memzero(out_khw, PICO_C_KEY_BYTES);
+        return err;
+    }
+    if (rlen != PICO_C_KEY_BYTES) {
+        pico_c_memzero(resp, sizeof(resp));
+        pico_c_memzero(out_khw, PICO_C_KEY_BYTES);
+        return PICO_C_ERR_FRAMING;
+    }
+    memcpy(out_khw, resp, PICO_C_KEY_BYTES);
+    pico_c_memzero(resp, sizeof(resp));
     return PICO_C_OK;
 }
 
