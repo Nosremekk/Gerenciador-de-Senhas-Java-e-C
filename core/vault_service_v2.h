@@ -49,6 +49,8 @@ typedef struct {
     /* Diretório base e caminho de porta serial */
     char base_dir[1024];
     char serial_port[256];
+    char hw_identity_dir[1024];
+    char hw_host_name[64];
 
     /* Sessão V2 normal (Slot 0) */
     VaultV2Container vault;
@@ -93,6 +95,13 @@ int vault_service_v2_probe_hw(const char *port, int timeout_ms, int *out_version
  * @brief Inicializa a sessão V2 em estado VS_STATE_LOCKED.
  */
 int vault_service_v2_session_init(VaultServiceV2Session *s);
+
+/**
+ * @brief Configura diretório de identidades e nome do host para hardware PICOV02M.
+ */
+int vault_service_v2_set_hw_client_config(VaultServiceV2Session *s,
+                                          const char *identity_dir,
+                                          const char *host_name);
 
 /**
  * @brief Encerra e zera integralmente todos os segredos, locks e buffers da sessão.

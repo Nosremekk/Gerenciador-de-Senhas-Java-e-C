@@ -20,8 +20,8 @@
 
 - **3.10.4.1.3-A — Integração do cliente C ao backend de hardware (CONCLUÍDA em 2026-12-17):**
   - Integrado `clients/pico_c/libpico_c.a` ao `core/Makefile` (linkando `Noise-C` PIC e `libsodium`), habilitado `GET_KHW` no perfil `CANDIDATE`, implementado `core/hardware_v2/hardware_v2_candidate.c` e validado com `test_hardware_v2_candidate` (ASan/UBSan/LSan/PTY) e no Raspberry Pi Pico físico. Ver [phase-3.10.4.1.3-a-hardware-backend-integration.md](file:///home/vini/Gerenciador%20de%20Senhas%20Completo/docs/phase-3.10.4.1.3-a-hardware-backend-integration.md).
-- **3.10.4.1.3-B — Integração criptográfica e compatibilidade do cofre V2**:
-  - Vincular `P_dev` ao cofre V2 (extensão/metadado autenticado sem quebrar `Slot 1` BIP-39) e validar `key_wrapping_derive_kek_slot0()` com o `K_hw` derivado por cofre.
+- **3.10.4.1.3-B — Integração criptográfica e compatibilidade do cofre V2 (CONCLUÍDA em 2026-12-17):**
+  - Vinculado `P_dev` ao `VaultV2Container` via `Slot 2` autenticado com a `DEK` (`VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT = 0x0003`), implementado despacho estrito `HW_V2_POLICY_PICOV02M_STRICT` no `vault_service_v2` (com preservação de cofres legados e `Slot 1` BIP-39) e validado com `test_vault_binding_v2` (`ASan`/`UBSan`/`LSan`/PTY). Ver [phase-3.10.4.1.3-b-vault-binding.md](file:///home/vini/Gerenciador%20de%20Senhas%20Completo/docs/phase-3.10.4.1.3-b-vault-binding.md).
 - **3.10.4.1.3-C — Recuperação, reprovisionamento e migração**:
   - Implementar fluxo explícito `Slot 1 (BIP-39)` -> novo `P_dev` / `K_hw`, além de migração assistida de cofres V2 legados (`PICOV02` -> `PICOV02M`) com bloqueio definitivo de downgrade após confirmação.
 - **3.10.4.1.3-D — Integração IPC**:

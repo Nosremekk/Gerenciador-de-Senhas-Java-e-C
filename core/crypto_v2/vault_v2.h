@@ -14,8 +14,11 @@
 #define VAULT_V2_MAX_SLOTS 8U
 
 /* Tipos de Slot */
-#define VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD 0x0001U
-#define VAULT_V2_SLOT_TYPE_RECOVERY_KEY     0x0002U
+#define VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD   0x0001U
+#define VAULT_V2_SLOT_TYPE_RECOVERY_KEY       0x0002U
+#define VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT 0x0003U
+
+#define VAULT_V2_HW_IDENTITY_SLOT_ID          2U
 
 /* Status do Slot */
 #define VAULT_V2_SLOT_STATUS_EMPTY  0x00U
@@ -132,5 +135,28 @@ int vault_v2_serialize(const VaultV2Container *vault,
 int vault_v2_deserialize(const uint8_t *buf,
                          size_t buf_len,
                          VaultV2Container *vault_out);
+
+/**
+ * @brief Vincula a identidade pública P_dev do Pico (política PICOV02M_STRICT) no Slot 2,
+ * cifrada e autenticada com a DEK para impedir substituição silenciosa em disco.
+ */
+int vault_v2_set_hw_identity(VaultV2Container *vault,
+                             const uint8_t dek[KEY_WRAPPING_DEK_BYTES],
+                             const uint8_t p_dev[32]);
+
+/**
+ * @brief Lê a identidade P_dev e a política estrita antes do desbloqueio.
+ * Se o Slot 2 não existir, define *out_has_strict_hw = 0 (cofre V2 legado).
+ */
+int vault_v2_get_hw_identity(const VaultV2Container *vault,
+                             uint8_t out_p_dev[32],
+                             int *out_has_strict_hw);
+
+/**
+ * @brief Autentica P_dev e política estrita pós-desbloqueio usando a DEK desencapsulada.
+ * Retorna 0 para cofres legados sem Slot 2 ou quando a verificação Poly1305 é válida.
+ */
+int vault_v2_verify_hw_identity(const VaultV2Container *vault,
+                                const uint8_t dek[KEY_WRAPPING_DEK_BYTES]);
 
 #endif /* VAULT_V2_H */

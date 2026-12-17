@@ -223,10 +223,12 @@ static int atomic_write_and_verify_vault(const char *base_dir,
 static int map_hw_error(int hw_rc) {
     switch (hw_rc) {
         case HARDWARE_V2_OK:                    return VS_OK;
-        case HARDWARE_V2_ERR_TIMEOUT:           return VS_ERR_HW_TIMEOUT;
+        case HARDWARE_V2_ERR_TIMEOUT:
+        case HARDWARE_V2_ERR_PHYS_TIMEOUT:      return VS_ERR_HW_TIMEOUT;
         case HARDWARE_V2_ERR_OPEN_FAILED:
         case HARDWARE_V2_ERR_DISCONNECTED:      return VS_ERR_HW_NOT_CONNECTED;
         case HARDWARE_V2_ERR_DOWNGRADE_REJECTED:return VS_ERR_DOWNGRADE_REJECTED;
+        case HARDWARE_V2_ERR_TEST_FW_REJECTED:  return VS_ERR_HW_VERSION_MISMATCH;
         case HARDWARE_V2_ERR_AUTH_FAILED:       return VS_ERR_AUTH_FAILED;
         default:                                return VS_ERR_HW_FAILED;
     }
@@ -344,6 +346,18 @@ int vault_service_v2_session_init(VaultServiceV2Session *s) {
     return VS_OK;
 }
 
+int vault_service_v2_set_hw_client_config(VaultServiceV2Session *s,
+                                          const char *identity_dir,
+                                          const char *host_name) {
+    if (s == NULL || identity_dir == NULL || host_name == NULL ||
+        identity_dir[0] == '\0' || host_name[0] == '\0') {
+        return VS_ERR_NULL_PARAM;
+    }
+    snprintf(s->hw_identity_dir, sizeof(s->hw_identity_dir), "%s", identity_dir);
+    snprintf(s->hw_host_name, sizeof(s->hw_host_name), "%s", host_name);
+    return VS_OK;
+}
+
 static void clear_unlocked_data(VaultServiceV2Session *s) {
     if (s == NULL) return;
     if (s->has_banco) {
@@ -414,12 +428,20 @@ static int load_vault_from_disk(const char *base_dir,
     return VS_OK;
 }
 
-static int derive_slot0_kek_for_vault(const VaultV2Container *vault,
+static int derive_slot0_kek_for_vault(const VaultServiceV2Session *s,
+                                      const VaultV2Container *vault,
                                       const char *port,
                                       const char *password,
                                       const VaultV2Slot *slot0,
                                       uint8_t kek0_out[KEY_WRAPPING_KEK_BYTES]) {
     if (vault->kdf_algorithm != 0x0001U) {
+        return VS_ERR_VAULT_CORRUPT;
+    }
+
+    uint8_t expected_p_dev[HARDWARE_V2_KEY_BYTES];
+    int has_strict_hw = 0;
+    if (vault_v2_get_hw_identity(vault, expected_p_dev, &has_strict_hw) != 0) {
+        sodium_memzero(expected_p_dev, sizeof(expected_p_dev));
         return VS_ERR_VAULT_CORRUPT;
     }
 
@@ -434,14 +456,42 @@ static int derive_slot0_kek_for_vault(const VaultV2Container *vault,
                       (size_t)vault->kdf_memlimit,
                       crypto_pwhash_ALG_ARGON2ID13) != 0) {
         sodium_memzero(k_pwd, sizeof(k_pwd));
+        sodium_memzero(expected_p_dev, sizeof(expected_p_dev));
         return VS_ERR_MEM;
     }
 
-    int hw_rc = hardware_v2_perform_session(port, NULL,
+    int hw_rc = HARDWARE_V2_ERR_PROTOCOL;
+    if (has_strict_hw) {
+        char id_dir_buf[1024];
+        const char *id_dir = (s != NULL && s->hw_identity_dir[0] != '\0') ? s->hw_identity_dir : NULL;
+        const char *host_name = (s != NULL && s->hw_host_name[0] != '\0') ? s->hw_host_name : "default";
+        if (id_dir == NULL) {
+            const char *home = getenv("HOME");
+            if (home == NULL) {
+                rc = VS_ERR_HW_FAILED;
+                goto cleanup;
+            }
+            snprintf(id_dir_buf, sizeof(id_dir_buf), "%s/.gerenciador_senhas/pico_hosts", home);
+            id_dir = id_dir_buf;
+        }
+        hardware_v2_cand_req_t req;
+        memset(&req, 0, sizeof(req));
+        req.expected_policy = HW_V2_POLICY_PICOV02M_STRICT;
+        req.port = port;
+        req.identity_dir = id_dir;
+        req.host_name = host_name;
+        memcpy(req.expected_dev_pub, expected_p_dev, HARDWARE_V2_KEY_BYTES);
+        memcpy(req.vault_uuid, vault->uuid, HARDWARE_V2_UUID_BYTES);
+        memcpy(req.vault_salt, vault->master_salt, HARDWARE_V2_SALT_BYTES);
+        req.timeout_ms = HW_SESSION_TIMEOUT_MS;
+        hw_rc = hardware_v2_candidate_get_khw(&req, k_hw, NULL);
+    } else {
+        hw_rc = hardware_v2_perform_session(port, NULL,
                                             vault->master_salt,
                                             vault->uuid,
                                             HW_SESSION_TIMEOUT_MS,
                                             k_hw);
+    }
     if (hw_rc != HARDWARE_V2_OK) {
         rc = map_hw_error(hw_rc);
         goto cleanup;
@@ -456,6 +506,7 @@ static int derive_slot0_kek_for_vault(const VaultV2Container *vault,
     rc = VS_OK;
 
 cleanup:
+    sodium_memzero(expected_p_dev, sizeof(expected_p_dev));
     sodium_memzero(k_pwd, sizeof(k_pwd));
     sodium_memzero(k_hw, sizeof(k_hw));
     return rc;
@@ -480,14 +531,6 @@ int vault_service_v2_auth_hw(VaultServiceV2Session *s,
     if (st_rc != VS_OK) return st_rc;
     if (ver != 2) return VS_ERR_VAULT_NOT_FOUND;
 
-    int hw_ver = 0;
-    int pr_rc = hardware_v2_probe_version(port, HW_PROBE_TIMEOUT_MS, &hw_ver);
-    if (pr_rc != HARDWARE_V2_OK) {
-        return map_hw_error(pr_rc);
-    }
-    if (hw_ver == 1) return VS_ERR_DOWNGRADE_REJECTED;
-    if (hw_ver != 2) return VS_ERR_HW_VERSION_MISMATCH;
-
     int lock_fd = acquire_vault_lock(base_dir);
     if (lock_fd < 0) return VS_ERR_VAULT_LOCKED;
 
@@ -500,6 +543,32 @@ int vault_service_v2_auth_hw(VaultServiceV2Session *s,
         return rc;
     }
 
+    uint8_t dummy_p_dev[HARDWARE_V2_KEY_BYTES];
+    int has_strict_hw = 0;
+    if (vault_v2_get_hw_identity(&tmp_vault, dummy_p_dev, &has_strict_hw) != 0) {
+        sodium_memzero(dummy_p_dev, sizeof(dummy_p_dev));
+        vault_v2_free(&tmp_vault);
+        return VS_ERR_VAULT_CORRUPT;
+    }
+    sodium_memzero(dummy_p_dev, sizeof(dummy_p_dev));
+
+    if (!has_strict_hw) {
+        int hw_ver = 0;
+        int pr_rc = hardware_v2_probe_version(port, HW_PROBE_TIMEOUT_MS, &hw_ver);
+        if (pr_rc != HARDWARE_V2_OK) {
+            vault_v2_free(&tmp_vault);
+            return map_hw_error(pr_rc);
+        }
+        if (hw_ver == 1) {
+            vault_v2_free(&tmp_vault);
+            return VS_ERR_DOWNGRADE_REJECTED;
+        }
+        if (hw_ver != 2) {
+            vault_v2_free(&tmp_vault);
+            return VS_ERR_HW_VERSION_MISMATCH;
+        }
+    }
+
     VaultV2Slot slot0;
     if (vault_v2_get_slot(&tmp_vault, 0, &slot0) != 0 ||
         slot0.slot_status != VAULT_V2_SLOT_STATUS_ACTIVE ||
@@ -509,7 +578,7 @@ int vault_service_v2_auth_hw(VaultServiceV2Session *s,
     }
 
     uint8_t kek0[KEY_WRAPPING_KEK_BYTES];
-    rc = derive_slot0_kek_for_vault(&tmp_vault, port, password, &slot0, kek0);
+    rc = derive_slot0_kek_for_vault(s, &tmp_vault, port, password, &slot0, kek0);
     if (rc != VS_OK) {
         sodium_memzero(kek0, sizeof(kek0));
         vault_v2_free(&tmp_vault);
@@ -533,6 +602,12 @@ int vault_service_v2_auth_hw(VaultServiceV2Session *s,
         return VS_ERR_AUTH_FAILED;
     }
     sodium_memzero(kek0, sizeof(kek0));
+
+    if (vault_v2_verify_hw_identity(&tmp_vault, dek) != 0) {
+        sodium_free(dek);
+        vault_v2_free(&tmp_vault);
+        return VS_ERR_VAULT_CORRUPT;
+    }
 
     uint8_t *plaintext = NULL;
     size_t plaintext_len = 0;
@@ -775,7 +850,7 @@ int vault_service_v2_change_master(VaultServiceV2Session *s,
 
     /* Confirma senha atual + hardware verificando desencapsulamento do Slot 0 */
     uint8_t kek_cur[KEY_WRAPPING_KEK_BYTES];
-    int rc = derive_slot0_kek_for_vault(&s->vault, s->serial_port, current_password, &slot0, kek_cur);
+    int rc = derive_slot0_kek_for_vault(s, &s->vault, s->serial_port, current_password, &slot0, kek_cur);
     if (rc != VS_OK) {
         sodium_memzero(kek_cur, sizeof(kek_cur));
         return rc;
@@ -801,7 +876,7 @@ int vault_service_v2_change_master(VaultServiceV2Session *s,
     memcpy(new_slot0.slot_salt, new_slot_salt, sizeof(new_slot_salt));
 
     uint8_t kek_new[KEY_WRAPPING_KEK_BYTES];
-    rc = derive_slot0_kek_for_vault(&s->vault, s->serial_port, new_password, &new_slot0, kek_new);
+    rc = derive_slot0_kek_for_vault(s, &s->vault, s->serial_port, new_password, &new_slot0, kek_new);
     if (rc != VS_OK) {
         sodium_memzero(kek_new, sizeof(kek_new));
         return rc;

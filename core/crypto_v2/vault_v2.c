@@ -490,3 +490,96 @@ int vault_v2_deserialize(const uint8_t *buf,
 
     return 0;
 }
+
+int vault_v2_set_hw_identity(VaultV2Container *vault,
+                             const uint8_t dek[KEY_WRAPPING_DEK_BYTES],
+                             const uint8_t p_dev[32]) {
+    if (vault == NULL || dek == NULL || p_dev == NULL) {
+        return -1;
+    }
+    uint8_t acc = 0;
+    for (size_t i = 0; i < 32U; i++) acc |= p_dev[i];
+    if (acc == 0) {
+        return -1;
+    }
+
+    uint8_t aad[VAULT_V2_SLOT_AAD_BYTES];
+    size_t aad_len = 0;
+    if (vault_v2_compute_slot_aad(vault, VAULT_V2_HW_IDENTITY_SLOT_ID,
+                                  VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT,
+                                  aad, &aad_len) != 0) {
+        return -1;
+    }
+
+    uint8_t nonce[KEY_WRAPPING_NONCE_BYTES];
+    uint8_t wrapped_env[KEY_WRAPPING_WRAPPED_BYTES];
+    if (key_wrapping_wrap(p_dev, dek, aad, aad_len, nonce, wrapped_env) != 0) {
+        sodium_memzero(nonce, sizeof(nonce));
+        sodium_memzero(wrapped_env, sizeof(wrapped_env));
+        return -1;
+    }
+
+    int rc = vault_v2_set_slot(vault, VAULT_V2_HW_IDENTITY_SLOT_ID,
+                               VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT,
+                               p_dev, nonce, wrapped_env);
+    sodium_memzero(nonce, sizeof(nonce));
+    sodium_memzero(wrapped_env, sizeof(wrapped_env));
+    return rc;
+}
+
+int vault_v2_get_hw_identity(const VaultV2Container *vault,
+                             uint8_t out_p_dev[32],
+                             int *out_has_strict_hw) {
+    if (vault == NULL || out_p_dev == NULL || out_has_strict_hw == NULL) {
+        return -1;
+    }
+    sodium_memzero(out_p_dev, 32U);
+    *out_has_strict_hw = 0;
+
+    VaultV2Slot slot2;
+    if (vault_v2_get_slot(vault, VAULT_V2_HW_IDENTITY_SLOT_ID, &slot2) != 0) {
+        return 0; /* Cofre V2 legado sem vínculo estrito */
+    }
+    if (slot2.slot_type != VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT) {
+        return -1;
+    }
+    uint8_t acc = 0;
+    for (size_t i = 0; i < 32U; i++) acc |= slot2.slot_salt[i];
+    if (acc == 0) {
+        return -1;
+    }
+    memcpy(out_p_dev, slot2.slot_salt, 32U);
+    *out_has_strict_hw = 1;
+    return 0;
+}
+
+int vault_v2_verify_hw_identity(const VaultV2Container *vault,
+                                const uint8_t dek[KEY_WRAPPING_DEK_BYTES]) {
+    if (vault == NULL || dek == NULL) {
+        return -1;
+    }
+    VaultV2Slot slot2;
+    if (vault_v2_get_slot(vault, VAULT_V2_HW_IDENTITY_SLOT_ID, &slot2) != 0) {
+        return 0; /* Cofre V2 legado */
+    }
+    if (slot2.slot_type != VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT) {
+        return -1;
+    }
+
+    uint8_t aad[VAULT_V2_SLOT_AAD_BYTES];
+    size_t aad_len = 0;
+    if (vault_v2_compute_slot_aad(vault, VAULT_V2_HW_IDENTITY_SLOT_ID,
+                                  VAULT_V2_SLOT_TYPE_HW_IDENTITY_STRICT,
+                                  aad, &aad_len) != 0) {
+        return -1;
+    }
+
+    uint8_t dec_pdev[32];
+    if (key_wrapping_unwrap(slot2.wrapped_dek, dek, slot2.nonce, aad, aad_len, dec_pdev) != 0) {
+        sodium_memzero(dec_pdev, sizeof(dec_pdev));
+        return -1;
+    }
+    int match = (sodium_memcmp(dec_pdev, slot2.slot_salt, 32U) == 0) ? 0 : -1;
+    sodium_memzero(dec_pdev, sizeof(dec_pdev));
+    return match;
+}

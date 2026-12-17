@@ -125,6 +125,14 @@ test_hw_v2_candidate_sanitize: CFLAGS += -fsanitize=address,undefined,leak -g
 test_hw_v2_candidate_sanitize: LDFLAGS += -fsanitize=address,undefined,leak
 test_hw_v2_candidate_sanitize: test_hw_v2_candidate
 
+test_vault_binding_v2: clean_v2 $(V1_SUPPORT_OBJS) auditoria.o $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) vault_service_v2.o $(PICO_C_LIB)
+	$(CC) $(CFLAGS) -I"$(NOISE_C_DIR)/include" ../tests/test_vault_binding_v2.c $(V1_SUPPORT_OBJS) auditoria.o $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECORD_V2_OBJS) $(RECOVERY_V2_OBJS) $(MIGRATION_V2_OBJS) vault_service_v2.o -o ../tests/test_vault_binding_v2 $(LDFLAGS) $(HW_EXT_LIBS)
+	../tests/test_vault_binding_v2
+
+test_vault_binding_v2_sanitize: CFLAGS += -fsanitize=address,undefined,leak -g
+test_vault_binding_v2_sanitize: LDFLAGS += -fsanitize=address,undefined,leak
+test_vault_binding_v2_sanitize: test_vault_binding_v2
+
 test_recovery_v2: clean_v2 $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) $(PICO_C_LIB)
 	$(CC) $(CFLAGS) ../tests/test_recovery_v2.c $(HARDWARE_V2_OBJS) $(CRYPTO_V2_OBJS) $(RECOVERY_V2_OBJS) -o $(TEST_RECOVERY_TARGET) $(LDFLAGS) $(HW_EXT_LIBS)
 	$(TEST_RECOVERY_TARGET)
