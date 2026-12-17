@@ -25,6 +25,15 @@ tests/test_migration_v2
 test_migration_v2
 tests/helper_crash_migration
 helper_crash_migration
+tests/test_hardware_v2_candidate
+tests/test_vault_binding_v2
+clients/pico_c/libpico_c.a
+clients/pico_c/pico_c_cli
+clients/pico_c/test_pico_c_client
+experiments/pico-noise-nk/host_ik_kk_exp
+experiments/pico-noise-nk/host_nk_client
+experiments/pico-noise-nk/host_primitives_bench
+experiments/pico-noise-nk/test_drbg_and_persist
 desktop/target/
 target/
 dependency-reduced-pom.xml
