@@ -166,7 +166,8 @@ static int verify_temp_vault_file(const char *temp_path,
     }
 
     if (ok) {
-        if (recovery_v2_verify_payload(&test_vault, expected_dek) != RECOVERY_V2_OK) {
+        if (recovery_v2_verify_payload(&test_vault, expected_dek) != RECOVERY_V2_OK ||
+            vault_v2_verify_hw_identity(&test_vault, expected_dek) != 0) {
             ok = 0;
         }
     }
@@ -175,59 +176,11 @@ static int verify_temp_vault_file(const char *temp_path,
     return ok ? 0 : -1;
 }
 
-int recovery_v2_prepare_reprovision(RecoverySession *session,
-                                    const char *serial_port,
-                                    const uint8_t *simulated_hw_factor,
-                                    const char *master_password,
-                                    size_t master_password_len,
-                                    const char *confirm_password,
-                                    size_t confirm_password_len,
-                                    uint32_t kdf_opslimit,
-                                    uint64_t kdf_memlimit) {
-    if (session == NULL || master_password == NULL || master_password_len == 0 ||
-        confirm_password == NULL || confirm_password_len == 0) {
-        return RECOVERY_V2_ERR_NULL_PARAM;
-    }
-
-    /* 1. Confirmação obrigatória de senha mestra */
-    if (master_password_len != confirm_password_len ||
-        sodium_memcmp(master_password, confirm_password, master_password_len) != 0) {
-        return RECOVERY_V2_ERR_PASSWORD_MISMATCH;
-    }
-
-    if (!recovery_v2_session_is_active(session)) {
-        return RECOVERY_V2_ERR_SESSION_INVALID;
-    }
-
-    if (session->state != RECOVERY_STATE_UNLOCKED) {
-        return RECOVERY_V2_ERR_BAD_STATE;
-    }
-
-    /* 2. Rejeição de divergências com os parâmetros persistidos no cofre */
-    if (kdf_opslimit != 0 && kdf_opslimit != session->vault.kdf_opslimit) {
-        return RECOVERY_V2_ERR_KDF_PARAM_MISMATCH;
-    }
-    if (kdf_memlimit != 0 && kdf_memlimit != session->vault.kdf_memlimit) {
-        return RECOVERY_V2_ERR_KDF_PARAM_MISMATCH;
-    }
-
-    /* 3. Obtenção do novo fator de hardware (real via serial ou simulado) */
-    uint8_t new_hw_factor[HARDWARE_V2_KEY_BYTES];
-    if (simulated_hw_factor != NULL) {
-        memcpy(new_hw_factor, simulated_hw_factor, sizeof(new_hw_factor));
-    } else if (serial_port != NULL) {
-        int hw_res = hardware_v2_perform_session(serial_port, NULL,
-                                                 session->vault.master_salt,
-                                                 session->vault.uuid,
-                                                 2000, new_hw_factor);
-        if (hw_res != HARDWARE_V2_OK) {
-            return RECOVERY_V2_ERR_HARDWARE_FAILED;
-        }
-    } else {
-        return RECOVERY_V2_ERR_NULL_PARAM;
-    }
-
-    /* 4. Derivação da chave de senha K_pwd via Argon2id usando master_salt e parâmetros do cofre */
+static int prepare_reprovision_with_khw(RecoverySession *session,
+                                        const uint8_t new_hw_factor[HARDWARE_V2_KEY_BYTES],
+                                        const uint8_t *strict_dev_pub,
+                                        const char *master_password,
+                                        size_t master_password_len) {
     uint32_t ops = session->vault.kdf_opslimit;
     uint64_t mem = session->vault.kdf_memlimit;
     if (ops == 0) ops = crypto_pwhash_OPSLIMIT_INTERACTIVE;
@@ -239,26 +192,21 @@ int recovery_v2_prepare_reprovision(RecoverySession *session,
                       session->vault.master_salt,
                       ops, (size_t)mem,
                       crypto_pwhash_ALG_ARGON2ID13) != 0) {
-        sodium_memzero(new_hw_factor, sizeof(new_hw_factor));
         return RECOVERY_V2_ERR_KDF_FAILED;
     }
 
-    /* 5. Derivação da nova KEK0 com salt de slot fresco e o novo fator de hardware */
     uint8_t new_slot_salt[KEY_WRAPPING_SALT_BYTES];
     randombytes_buf(new_slot_salt, sizeof(new_slot_salt));
 
     uint8_t new_kek0[KEY_WRAPPING_KEK_BYTES];
-    if (key_wrapping_derive_kek_slot0(k_pwd, new_hw_factor, sizeof(new_hw_factor),
+    if (key_wrapping_derive_kek_slot0(k_pwd, new_hw_factor, HARDWARE_V2_KEY_BYTES,
                                      new_slot_salt, new_kek0) != 0) {
         sodium_memzero(k_pwd, sizeof(k_pwd));
-        sodium_memzero(new_hw_factor, sizeof(new_hw_factor));
         sodium_memzero(new_slot_salt, sizeof(new_slot_salt));
         return RECOVERY_V2_ERR_KDF_FAILED;
     }
     sodium_memzero(k_pwd, sizeof(k_pwd));
-    sodium_memzero(new_hw_factor, sizeof(new_hw_factor));
 
-    /* 6. Preparação do contêiner clonado para reprovisionamento */
     if (session->has_staged_vault) {
         vault_v2_free(&session->staged_vault);
         session->has_staged_vault = 0;
@@ -271,7 +219,6 @@ int recovery_v2_prepare_reprovision(RecoverySession *session,
     }
     session->has_staged_vault = 1;
 
-    /* 7. Re-encapsulamento da DEK no Slot 0 */
     uint8_t aad0[VAULT_V2_SLOT_AAD_BYTES];
     size_t aad0_len = 0;
     vault_v2_compute_slot_aad(&session->staged_vault, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD, aad0, &aad0_len);
@@ -288,10 +235,19 @@ int recovery_v2_prepare_reprovision(RecoverySession *session,
     vault_v2_set_slot(&session->staged_vault, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD,
                       new_slot_salt, new_nonce, new_wrapped_dek);
 
-    /* 8. Validação imediata em memória antes de autorizar o commit */
+    if (strict_dev_pub != NULL) {
+        if (vault_v2_set_hw_identity(&session->staged_vault, session->dek, strict_dev_pub) != 0) {
+            sodium_memzero(new_kek0, sizeof(new_kek0));
+            vault_v2_free(&session->staged_vault);
+            session->has_staged_vault = 0;
+            return RECOVERY_V2_ERR_VERIFICATION_FAILED;
+        }
+    }
+
     uint8_t check_dek[KEY_WRAPPING_DEK_BYTES];
     if (key_wrapping_unwrap(new_wrapped_dek, new_kek0, new_nonce, aad0, aad0_len, check_dek) != 0 ||
-        sodium_memcmp(check_dek, session->dek, KEY_WRAPPING_DEK_BYTES) != 0) {
+        sodium_memcmp(check_dek, session->dek, KEY_WRAPPING_DEK_BYTES) != 0 ||
+        (strict_dev_pub != NULL && vault_v2_verify_hw_identity(&session->staged_vault, session->dek) != 0)) {
         sodium_memzero(check_dek, sizeof(check_dek));
         sodium_memzero(new_kek0, sizeof(new_kek0));
         vault_v2_free(&session->staged_vault);
@@ -303,6 +259,117 @@ int recovery_v2_prepare_reprovision(RecoverySession *session,
 
     session->state = RECOVERY_STATE_REPROVISION_PENDING;
     return RECOVERY_V2_OK;
+}
+
+static int validate_reprovision_inputs(const RecoverySession *session,
+                                       const char *master_password,
+                                       size_t master_password_len,
+                                       const char *confirm_password,
+                                       size_t confirm_password_len,
+                                       uint32_t kdf_opslimit,
+                                       uint64_t kdf_memlimit) {
+    if (session == NULL || master_password == NULL || master_password_len == 0 ||
+        confirm_password == NULL || confirm_password_len == 0) {
+        return RECOVERY_V2_ERR_NULL_PARAM;
+    }
+    if (master_password_len != confirm_password_len ||
+        sodium_memcmp(master_password, confirm_password, master_password_len) != 0) {
+        return RECOVERY_V2_ERR_PASSWORD_MISMATCH;
+    }
+    if (!recovery_v2_session_is_active(session)) {
+        return RECOVERY_V2_ERR_SESSION_INVALID;
+    }
+    if (session->state != RECOVERY_STATE_UNLOCKED) {
+        return RECOVERY_V2_ERR_BAD_STATE;
+    }
+    if (kdf_opslimit != 0 && kdf_opslimit != session->vault.kdf_opslimit) {
+        return RECOVERY_V2_ERR_KDF_PARAM_MISMATCH;
+    }
+    if (kdf_memlimit != 0 && kdf_memlimit != session->vault.kdf_memlimit) {
+        return RECOVERY_V2_ERR_KDF_PARAM_MISMATCH;
+    }
+    return RECOVERY_V2_OK;
+}
+
+int recovery_v2_prepare_reprovision(RecoverySession *session,
+                                    const char *serial_port,
+                                    const uint8_t *simulated_hw_factor,
+                                    const char *master_password,
+                                    size_t master_password_len,
+                                    const char *confirm_password,
+                                    size_t confirm_password_len,
+                                    uint32_t kdf_opslimit,
+                                    uint64_t kdf_memlimit) {
+    int vrc = validate_reprovision_inputs(session, master_password, master_password_len,
+                                          confirm_password, confirm_password_len,
+                                          kdf_opslimit, kdf_memlimit);
+    if (vrc != RECOVERY_V2_OK) {
+        return vrc;
+    }
+
+    uint8_t new_hw_factor[HARDWARE_V2_KEY_BYTES];
+    if (simulated_hw_factor != NULL) {
+        memcpy(new_hw_factor, simulated_hw_factor, sizeof(new_hw_factor));
+    } else if (serial_port != NULL) {
+        int hw_res = hardware_v2_perform_session(serial_port, NULL,
+                                                 session->vault.master_salt,
+                                                 session->vault.uuid,
+                                                 2000, new_hw_factor);
+        if (hw_res != HARDWARE_V2_OK) {
+            return RECOVERY_V2_ERR_HARDWARE_FAILED;
+        }
+    } else {
+        return RECOVERY_V2_ERR_NULL_PARAM;
+    }
+
+    int rc = prepare_reprovision_with_khw(session, new_hw_factor, NULL,
+                                          master_password, master_password_len);
+    sodium_memzero(new_hw_factor, sizeof(new_hw_factor));
+    return rc;
+}
+
+int recovery_v2_prepare_reprovision_strict(RecoverySession *session,
+                                           const char *serial_port,
+                                           const char *identity_dir,
+                                           const char *host_name,
+                                           const uint8_t expected_dev_pub[32],
+                                           const char *master_password,
+                                           size_t master_password_len,
+                                           const char *confirm_password,
+                                           size_t confirm_password_len,
+                                           uint32_t kdf_opslimit,
+                                           uint64_t kdf_memlimit) {
+    int vrc = validate_reprovision_inputs(session, master_password, master_password_len,
+                                          confirm_password, confirm_password_len,
+                                          kdf_opslimit, kdf_memlimit);
+    if (vrc != RECOVERY_V2_OK) {
+        return vrc;
+    }
+    if (serial_port == NULL || expected_dev_pub == NULL) {
+        return RECOVERY_V2_ERR_NULL_PARAM;
+    }
+
+    hardware_v2_cand_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.expected_policy = HW_V2_POLICY_PICOV02M_STRICT;
+    req.port = serial_port;
+    req.identity_dir = identity_dir;
+    req.host_name = (host_name != NULL && host_name[0] != '\0') ? host_name : "default";
+    memcpy(req.expected_dev_pub, expected_dev_pub, HARDWARE_V2_KEY_BYTES);
+    memcpy(req.vault_uuid, session->vault.uuid, HARDWARE_V2_UUID_BYTES);
+    memcpy(req.vault_salt, session->vault.master_salt, HARDWARE_V2_SALT_BYTES);
+    req.timeout_ms = 12000u;
+
+    uint8_t new_hw_factor[HARDWARE_V2_KEY_BYTES];
+    if (hardware_v2_candidate_get_khw(&req, new_hw_factor, NULL) != HARDWARE_V2_OK) {
+        sodium_memzero(new_hw_factor, sizeof(new_hw_factor));
+        return RECOVERY_V2_ERR_HARDWARE_FAILED;
+    }
+
+    int rc = prepare_reprovision_with_khw(session, new_hw_factor, expected_dev_pub,
+                                          master_password, master_password_len);
+    sodium_memzero(new_hw_factor, sizeof(new_hw_factor));
+    return rc;
 }
 
 int recovery_v2_commit_reprovision_with_fault(RecoverySession *session,

@@ -50,6 +50,22 @@ int recovery_v2_prepare_reprovision(RecoverySession *session,
                                     uint64_t kdf_memlimit);
 
 /**
+ * @brief Prepara a substituição de hardware via Slot 1 para um dispositivo candidato PICOV02M:01,
+ * vinculando P_dev no Slot 2 (0x0003) e bloqueando downgrade futuro para PICOV02.
+ */
+int recovery_v2_prepare_reprovision_strict(RecoverySession *session,
+                                           const char *serial_port,
+                                           const char *identity_dir,
+                                           const char *host_name,
+                                           const uint8_t expected_dev_pub[32],
+                                           const char *master_password,
+                                           size_t master_password_len,
+                                           const char *confirm_password,
+                                           size_t confirm_password_len,
+                                           uint32_t kdf_opslimit,
+                                           uint64_t kdf_memlimit);
+
+/**
  * @brief Executa o commit transacional e atômico da substituição do hardware em disco,
  * com suporte a injeção determinística de falhas para testes.
  *

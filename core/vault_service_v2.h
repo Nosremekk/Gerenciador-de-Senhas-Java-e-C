@@ -183,6 +183,26 @@ int vault_service_v2_reprovision_prepare(VaultServiceV2Session *s,
                                          const char *confirm_password);
 
 /**
+ * @brief Prepara o reprovisionamento via Slot 1 para um Pico candidato PICOV02M:01,
+ * vinculando P_dev no Slot 2 (0x0003) e impedindo downgrade para PICOV02.
+ */
+int vault_service_v2_reprovision_prepare_strict(VaultServiceV2Session *s,
+                                                const char *port,
+                                                const uint8_t expected_dev_pub[32],
+                                                const char *master_password,
+                                                const char *confirm_password);
+
+/**
+ * @brief Migra um cofre V2 legado (PICOV02) para vínculo estrito PICOV02M:01 (Slot 2),
+ * preservando DEK, Slot 1 e payload, e bloqueando downgrade após commit atômico.
+ */
+int vault_service_v2_upgrade_hw_strict(VaultServiceV2Session *s,
+                                       const char *new_port,
+                                       const uint8_t expected_dev_pub[32],
+                                       const char *master_password,
+                                       const char *confirm_password);
+
+/**
  * @brief Confirma e persiste atomicamente o reprovisionamento do Slot 0 em disco.
  */
 int vault_service_v2_reprovision_commit(VaultServiceV2Session *s);

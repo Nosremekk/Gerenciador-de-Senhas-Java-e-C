@@ -336,11 +336,187 @@ static void test_vault_service_strict_binding(void) {
     rmdir(base_dir);
 }
 
+static void test_upgrade_and_slot1_reprovision_strict(void) {
+    char btmpl[] = "/tmp/pico_vc_dir_XXXXXX";
+    char *base_dir = mkdtemp(btmpl);
+    assert(base_dir != NULL);
+    char id_dir[256];
+    snprintf(id_dir, sizeof(id_dir), "%s/pico_hosts", base_dir);
+
+    uint8_t dev1_priv[32], dev1_pub[32], khw1[32];
+    uint8_t dev2_priv[32], dev2_pub[32], khw2[32];
+    uint8_t host_pub[32];
+    randombytes_buf(dev1_priv, 32u);
+    dev1_priv[0] &= 248u; dev1_priv[31] = (dev1_priv[31] & 127u) | 64u;
+    assert(crypto_scalarmult_curve25519_base(dev1_pub, dev1_priv) == 0);
+    randombytes_buf(khw1, 32u);
+
+    randombytes_buf(dev2_priv, 32u);
+    dev2_priv[0] &= 248u; dev2_priv[31] = (dev2_priv[31] & 127u) | 64u;
+    assert(crypto_scalarmult_curve25519_base(dev2_pub, dev2_priv) == 0);
+    randombytes_buf(khw2, 32u);
+
+    assert(pico_c_identity_generate_and_save(id_dir, "default", host_pub) == PICO_C_OK);
+
+    /* Cria cofre V2 legado (sem Slot 2), com Slot 0 e Slot 1 BIP-39 válido */
+    VaultV2Container v;
+    assert(vault_v2_init(&v) == 0);
+    uint8_t dek[32], rec_ent[32], k_pwd[32], legacy_khw[32], kek0[32], kek1[32];
+    assert(key_wrapping_generate_dek(dek) == 0);
+    assert(bip39_generate_entropy(rec_ent) == BIP39_OK);
+    char mnemonic[BIP39_MAX_MNEMONIC_LEN];
+    assert(bip39_entropy_to_mnemonic(rec_ent, mnemonic, sizeof(mnemonic)) == BIP39_OK);
+
+    const char *pwd1 = "SenhaLegada!2026";
+    const char *pwd2 = "SenhaEstrita!2026";
+    assert(crypto_pwhash(k_pwd, sizeof(k_pwd), pwd1, strlen(pwd1), v.master_salt,
+                         v.kdf_opslimit, (size_t)v.kdf_memlimit, crypto_pwhash_ALG_ARGON2ID13) == 0);
+    randombytes_buf(legacy_khw, 32u);
+
+    uint8_t s0_salt[32], s0_nonce[24], s0_wrap[48], s0_aad[24];
+    size_t s0_aad_len = 0;
+    randombytes_buf(s0_salt, 32u);
+    assert(key_wrapping_derive_kek_slot0(k_pwd, legacy_khw, 32u, s0_salt, kek0) == 0);
+    assert(vault_v2_compute_slot_aad(&v, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD, s0_aad, &s0_aad_len) == 0);
+    assert(key_wrapping_wrap(dek, kek0, s0_aad, s0_aad_len, s0_nonce, s0_wrap) == 0);
+    assert(vault_v2_set_slot(&v, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD, s0_salt, s0_nonce, s0_wrap) == 0);
+
+    uint8_t s1_salt[32], s1_nonce[24], s1_wrap[48], s1_aad[24];
+    size_t s1_aad_len = 0;
+    randombytes_buf(s1_salt, 32u);
+    assert(key_wrapping_derive_kek_slot1(rec_ent, s1_salt, kek1) == 0);
+    assert(vault_v2_compute_slot_aad(&v, 1, VAULT_V2_SLOT_TYPE_RECOVERY_KEY, s1_aad, &s1_aad_len) == 0);
+    assert(key_wrapping_wrap(dek, kek1, s1_aad, s1_aad_len, s1_nonce, s1_wrap) == 0);
+    assert(vault_v2_set_slot(&v, 1, VAULT_V2_SLOT_TYPE_RECOVERY_KEY, s1_salt, s1_nonce, s1_wrap) == 0);
+
+    BancoDeDados empty_banco;
+    banco_inicializar(&empty_banco);
+    uint8_t *ser_payload = NULL;
+    size_t ser_payload_len = 0u;
+    assert(record_payload_v2_serialize(&empty_banco, &ser_payload, &ser_payload_len) == RECORD_PAYLOAD_OK);
+    assert(vault_v2_encrypt_payload(&v, ser_payload, ser_payload_len, dek) == 0);
+    free(ser_payload);
+    banco_liberar(&empty_banco);
+
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    assert(vault_v2_serialize(&v, &raw, &raw_len) == 0);
+    char vpath[256];
+    snprintf(vpath, sizeof(vpath), "%s/vault.dat", base_dir);
+    int fd = open(vpath, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(fd >= 0 && write(fd, raw, raw_len) == (ssize_t)raw_len);
+    close(fd);
+    free(raw);
+    vault_v2_free(&v);
+
+    /* 1. Migração assistida V2 legado -> PICOV02M (Pico #1) via Slot 1 */
+    VaultServiceV2Session sess;
+    assert(vault_service_v2_session_init(&sess) == VS_OK);
+    assert(vault_service_v2_set_hw_client_config(&sess, id_dir, "default") == VS_OK);
+    assert(vault_service_v2_recovery_unlock(&sess, base_dir, mnemonic) == VS_OK);
+    assert(sess.state == VS_STATE_UNLOCKED_RECOVERY);
+
+    int mfd1 = posix_openpt(O_RDWR | O_NOCTTY);
+    assert(mfd1 >= 0 && grantpt(mfd1) == 0 && unlockpt(mfd1) == 0);
+    const char *sname1 = ptsname(mfd1);
+    pid_t pid1 = fork();
+    assert(pid1 >= 0);
+    if (pid1 == 0) {
+        responder_loop(mfd1, dev1_priv, dev1_pub, host_pub, khw1, 0);
+        close(mfd1);
+        _exit(0);
+    }
+    close(mfd1);
+
+    assert(vault_service_v2_upgrade_hw_strict(&sess, sname1, dev1_pub, pwd2, pwd2) == VS_OK);
+    assert(sess.state == VS_STATE_LOCKED);
+
+    /* Desbloqueia com Pico #1 */
+    assert(vault_service_v2_auth_hw(&sess, base_dir, sname1, pwd2) == VS_OK);
+    assert(sess.state == VS_STATE_UNLOCKED_HW);
+    vault_service_v2_session_cleanup(&sess);
+    kill(pid1, SIGTERM);
+    waitpid(pid1, NULL, 0);
+
+    /* 2. Downgrade via recovery_reprovision legado deve ser rejeitado */
+    assert(vault_service_v2_session_init(&sess) == VS_OK);
+    assert(vault_service_v2_set_hw_client_config(&sess, id_dir, "default") == VS_OK);
+    assert(vault_service_v2_recovery_unlock(&sess, base_dir, mnemonic) == VS_OK);
+
+    int mfd_leg = posix_openpt(O_RDWR | O_NOCTTY);
+    assert(mfd_leg >= 0 && grantpt(mfd_leg) == 0 && unlockpt(mfd_leg) == 0);
+    const char *sname_leg = ptsname(mfd_leg);
+    pid_t pid_leg = fork();
+    assert(pid_leg >= 0);
+    if (pid_leg == 0) {
+        responder_loop(mfd_leg, dev1_priv, dev1_pub, host_pub, khw1, 1);
+        close(mfd_leg);
+        _exit(0);
+    }
+    close(mfd_leg);
+    assert(vault_service_v2_reprovision_prepare(&sess, sname_leg, pwd2, pwd2) == VS_ERR_DOWNGRADE_REJECTED);
+    kill(pid_leg, SIGTERM);
+    waitpid(pid_leg, NULL, 0);
+
+    /* 3. Reprovisionamento estrito via Slot 1 para Pico #2 */
+    int mfd2 = posix_openpt(O_RDWR | O_NOCTTY);
+    assert(mfd2 >= 0 && grantpt(mfd2) == 0 && unlockpt(mfd2) == 0);
+    const char *sname2 = ptsname(mfd2);
+    pid_t pid2 = fork();
+    assert(pid2 >= 0);
+    if (pid2 == 0) {
+        responder_loop(mfd2, dev2_priv, dev2_pub, host_pub, khw2, 0);
+        close(mfd2);
+        _exit(0);
+    }
+    close(mfd2);
+
+    assert(vault_service_v2_reprovision_prepare_strict(&sess, sname2, dev2_pub, pwd2, pwd2) == VS_OK);
+    assert(sess.state == VS_STATE_REPROVISION_PENDING);
+    assert(vault_service_v2_reprovision_commit(&sess) == VS_OK);
+    assert(sess.state == VS_STATE_LOCKED);
+
+    /* Pico #2 desbloqueia com sucesso */
+    assert(vault_service_v2_auth_hw(&sess, base_dir, sname2, pwd2) == VS_OK);
+    assert(sess.state == VS_STATE_UNLOCKED_HW);
+    vault_service_v2_session_cleanup(&sess);
+    kill(pid2, SIGTERM);
+    waitpid(pid2, NULL, 0);
+
+    /* Pico #1 antigo agora é rejeitado por PIN_MISMATCH */
+    int mfd1b = posix_openpt(O_RDWR | O_NOCTTY);
+    assert(mfd1b >= 0 && grantpt(mfd1b) == 0 && unlockpt(mfd1b) == 0);
+    const char *sname1b = ptsname(mfd1b);
+    pid_t pid1b = fork();
+    assert(pid1b >= 0);
+    if (pid1b == 0) {
+        responder_loop(mfd1b, dev1_priv, dev1_pub, host_pub, khw1, 0);
+        close(mfd1b);
+        _exit(0);
+    }
+    close(mfd1b);
+    assert(vault_service_v2_session_init(&sess) == VS_OK);
+    assert(vault_service_v2_set_hw_client_config(&sess, id_dir, "default") == VS_OK);
+    assert(vault_service_v2_auth_hw(&sess, base_dir, sname1b, pwd2) == VS_ERR_HW_FAILED);
+    vault_service_v2_session_cleanup(&sess);
+    kill(pid1b, SIGTERM);
+    waitpid(pid1b, NULL, 0);
+
+    unlink(vpath);
+    char p2[512];
+    snprintf(p2, sizeof(p2), "%s/vault.dat.old", base_dir); unlink(p2);
+    snprintf(p2, sizeof(p2), "%s/default.id", id_dir); unlink(p2);
+    snprintf(p2, sizeof(p2), "%s/.vault.lock", base_dir); unlink(p2);
+    rmdir(id_dir);
+    rmdir(base_dir);
+}
+
 int main(void) {
     assert(sodium_init() >= 0);
     assert(noise_init() == NOISE_ERROR_NONE);
     test_slot2_unit();
     test_vault_service_strict_binding();
-    printf("[OK] test_vault_binding_v2: vinculação P_dev, anti-downgrade e Slot 1 aprovados!\n");
+    test_upgrade_and_slot1_reprovision_strict();
+    printf("[OK] test_vault_binding_v2: vinculação P_dev, anti-downgrade, upgrade, reprovision e Slot 1 aprovados!\n");
     return 0;
 }

@@ -1009,6 +1009,17 @@ int vault_service_v2_reprovision_prepare(VaultServiceV2Session *s,
         return VS_ERR_INVALID_INPUT;
     }
 
+    uint8_t dummy_p[HARDWARE_V2_KEY_BYTES];
+    int has_strict = 0;
+    if (vault_v2_get_hw_identity(&s->recovery_session.vault, dummy_p, &has_strict) != 0) {
+        sodium_memzero(dummy_p, sizeof(dummy_p));
+        return VS_ERR_VAULT_CORRUPT;
+    }
+    sodium_memzero(dummy_p, sizeof(dummy_p));
+    if (has_strict) {
+        return VS_ERR_DOWNGRADE_REJECTED;
+    }
+
     int hw_ver = 0;
     int pr_rc = hardware_v2_probe_version(port, HW_PROBE_TIMEOUT_MS, &hw_ver);
     if (pr_rc != HARDWARE_V2_OK) return map_hw_error(pr_rc);
@@ -1032,6 +1043,185 @@ int vault_service_v2_reprovision_prepare(VaultServiceV2Session *s,
 
     s->state = VS_STATE_REPROVISION_PENDING;
     return VS_OK;
+}
+
+int vault_service_v2_reprovision_prepare_strict(VaultServiceV2Session *s,
+                                                const char *port,
+                                                const uint8_t expected_dev_pub[32],
+                                                const char *master_password,
+                                                const char *confirm_password) {
+    if (s == NULL || port == NULL || expected_dev_pub == NULL ||
+        master_password == NULL || confirm_password == NULL) {
+        return VS_ERR_NULL_PARAM;
+    }
+    if (s->state != VS_STATE_UNLOCKED_RECOVERY) return VS_ERR_INVALID_STATE;
+    if (master_password[0] == '\0' || strcmp(master_password, confirm_password) != 0) {
+        return VS_ERR_INVALID_INPUT;
+    }
+
+    char id_dir_buf[1024];
+    const char *id_dir = (s->hw_identity_dir[0] != '\0') ? s->hw_identity_dir : NULL;
+    const char *host_name = (s->hw_host_name[0] != '\0') ? s->hw_host_name : "default";
+    if (id_dir == NULL) {
+        const char *home = getenv("HOME");
+        if (home == NULL) return VS_ERR_HW_FAILED;
+        snprintf(id_dir_buf, sizeof(id_dir_buf), "%s/.gerenciador_senhas/pico_hosts", home);
+        id_dir = id_dir_buf;
+    }
+
+    int rc = recovery_v2_prepare_reprovision_strict(&s->recovery_session,
+                                                    port,
+                                                    id_dir,
+                                                    host_name,
+                                                    expected_dev_pub,
+                                                    master_password,
+                                                    strlen(master_password),
+                                                    confirm_password,
+                                                    strlen(confirm_password),
+                                                    0, 0);
+    if (rc != RECOVERY_V2_OK) {
+        if (rc == RECOVERY_V2_ERR_HARDWARE_FAILED) {
+            return VS_ERR_HW_FAILED;
+        }
+        return VS_ERR_INVALID_INPUT;
+    }
+
+    s->state = VS_STATE_REPROVISION_PENDING;
+    return VS_OK;
+}
+
+int vault_service_v2_upgrade_hw_strict(VaultServiceV2Session *s,
+                                       const char *new_port,
+                                       const uint8_t expected_dev_pub[32],
+                                       const char *master_password,
+                                       const char *confirm_password) {
+    if (s == NULL || new_port == NULL || expected_dev_pub == NULL ||
+        master_password == NULL || confirm_password == NULL) {
+        return VS_ERR_NULL_PARAM;
+    }
+    if (s->state != VS_STATE_UNLOCKED_HW && s->state != VS_STATE_UNLOCKED_RECOVERY) {
+        return VS_ERR_INVALID_STATE;
+    }
+    if (master_password[0] == '\0' || strcmp(master_password, confirm_password) != 0) {
+        return VS_ERR_INVALID_INPUT;
+    }
+
+    const VaultV2Container *src_vault = (s->state == VS_STATE_UNLOCKED_HW)
+                                            ? &s->vault
+                                            : &s->recovery_session.vault;
+    const uint8_t *dek = (s->state == VS_STATE_UNLOCKED_HW)
+                             ? s->dek_locked
+                             : s->recovery_session.dek;
+    if (dek == NULL) return VS_ERR_INVALID_STATE;
+
+    if (s->state == VS_STATE_UNLOCKED_HW) {
+        uint8_t dummy_p[HARDWARE_V2_KEY_BYTES];
+        int has_strict = 0;
+        if (vault_v2_get_hw_identity(src_vault, dummy_p, &has_strict) != 0) {
+            sodium_memzero(dummy_p, sizeof(dummy_p));
+            return VS_ERR_VAULT_CORRUPT;
+        }
+        sodium_memzero(dummy_p, sizeof(dummy_p));
+        if (has_strict) {
+            return VS_ERR_INVALID_STATE;
+        }
+    }
+
+    char id_dir_buf[1024];
+    const char *id_dir = (s->hw_identity_dir[0] != '\0') ? s->hw_identity_dir : NULL;
+    const char *host_name = (s->hw_host_name[0] != '\0') ? s->hw_host_name : "default";
+    if (id_dir == NULL) {
+        const char *home = getenv("HOME");
+        if (home == NULL) return VS_ERR_HW_FAILED;
+        snprintf(id_dir_buf, sizeof(id_dir_buf), "%s/.gerenciador_senhas/pico_hosts", home);
+        id_dir = id_dir_buf;
+    }
+
+    hardware_v2_cand_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.expected_policy = HW_V2_POLICY_PICOV02M_STRICT;
+    req.port = new_port;
+    req.identity_dir = id_dir;
+    req.host_name = host_name;
+    memcpy(req.expected_dev_pub, expected_dev_pub, HARDWARE_V2_KEY_BYTES);
+    memcpy(req.vault_uuid, src_vault->uuid, HARDWARE_V2_UUID_BYTES);
+    memcpy(req.vault_salt, src_vault->master_salt, HARDWARE_V2_SALT_BYTES);
+    req.timeout_ms = HW_SESSION_TIMEOUT_MS;
+
+    uint8_t new_k_hw[HARDWARE_V2_KEY_BYTES];
+    int hw_rc = hardware_v2_candidate_get_khw(&req, new_k_hw, NULL);
+    if (hw_rc != HARDWARE_V2_OK) {
+        sodium_memzero(new_k_hw, sizeof(new_k_hw));
+        return map_hw_error(hw_rc);
+    }
+
+    uint32_t ops = src_vault->kdf_opslimit ? src_vault->kdf_opslimit : crypto_pwhash_OPSLIMIT_INTERACTIVE;
+    uint64_t mem = src_vault->kdf_memlimit ? src_vault->kdf_memlimit : crypto_pwhash_MEMLIMIT_INTERACTIVE;
+    uint8_t k_pwd[KEY_WRAPPING_KEK_BYTES];
+    if (crypto_pwhash(k_pwd, sizeof(k_pwd),
+                      master_password, strlen(master_password),
+                      src_vault->master_salt,
+                      ops, (size_t)mem,
+                      crypto_pwhash_ALG_ARGON2ID13) != 0) {
+        sodium_memzero(new_k_hw, sizeof(new_k_hw));
+        return VS_ERR_MEM;
+    }
+
+    uint8_t new_slot_salt[KEY_WRAPPING_SALT_BYTES];
+    uint8_t new_kek0[KEY_WRAPPING_KEK_BYTES];
+    randombytes_buf(new_slot_salt, sizeof(new_slot_salt));
+    if (key_wrapping_derive_kek_slot0(k_pwd, new_k_hw, sizeof(new_k_hw),
+                                      new_slot_salt, new_kek0) != 0) {
+        sodium_memzero(k_pwd, sizeof(k_pwd));
+        sodium_memzero(new_k_hw, sizeof(new_k_hw));
+        return VS_ERR_AUTH_FAILED;
+    }
+    sodium_memzero(k_pwd, sizeof(k_pwd));
+    sodium_memzero(new_k_hw, sizeof(new_k_hw));
+
+    VaultV2Container staged;
+    if (recovery_v2_vault_clone(src_vault, &staged) != RECOVERY_V2_OK) {
+        sodium_memzero(new_kek0, sizeof(new_kek0));
+        return VS_ERR_MEM;
+    }
+
+    uint8_t aad0[VAULT_V2_SLOT_AAD_BYTES];
+    size_t aad0_len = 0;
+    uint8_t new_nonce[KEY_WRAPPING_NONCE_BYTES];
+    uint8_t new_wrapped[KEY_WRAPPING_WRAPPED_BYTES];
+    uint8_t check_dek[KEY_WRAPPING_DEK_BYTES];
+    int rc = VS_ERR_AUTH_FAILED;
+
+    if (vault_v2_compute_slot_aad(&staged, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD, aad0, &aad0_len) == 0 &&
+        key_wrapping_wrap(dek, new_kek0, aad0, aad0_len, new_nonce, new_wrapped) == 0 &&
+        vault_v2_set_slot(&staged, 0, VAULT_V2_SLOT_TYPE_PRIMARY_PASSWORD,
+                          new_slot_salt, new_nonce, new_wrapped) == 0 &&
+        vault_v2_set_hw_identity(&staged, dek, expected_dev_pub) == 0 &&
+        key_wrapping_unwrap(new_wrapped, new_kek0, new_nonce, aad0, aad0_len, check_dek) == 0 &&
+        sodium_memcmp(check_dek, dek, KEY_WRAPPING_DEK_BYTES) == 0 &&
+        vault_v2_verify_hw_identity(&staged, dek) == 0) {
+        int lock_fd = acquire_vault_lock(s->base_dir);
+        if (lock_fd < 0) {
+            rc = VS_ERR_VAULT_LOCKED;
+        } else {
+            const uint8_t *prev_sha = (s->state == VS_STATE_UNLOCKED_HW) ? s->loaded_vault_sha256 : NULL;
+            rc = atomic_write_and_verify_vault(s->base_dir, &staged, prev_sha, NULL);
+            release_vault_lock(lock_fd);
+            if (rc == VS_OK) {
+                cleanup_finalized_migration_journal(s->base_dir);
+            }
+        }
+    }
+
+    sodium_memzero(check_dek, sizeof(check_dek));
+    sodium_memzero(new_kek0, sizeof(new_kek0));
+    vault_v2_free(&staged);
+
+    if (rc == VS_OK) {
+        clear_unlocked_data(s);
+        s->state = VS_STATE_LOCKED;
+    }
+    return rc;
 }
 
 int vault_service_v2_reprovision_commit(VaultServiceV2Session *s) {
